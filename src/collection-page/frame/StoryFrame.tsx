@@ -14,19 +14,23 @@
  *
  * Plain props only: it knows nothing about the collection file.
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { storyTitle, storyTitleFromId } from './story-title';
 import { StoryFrameView } from './StoryFrameView';
+import { stableMeasurement } from './frame-size';
 import { type FrameStatus, hasIframe, readPreviewStatus } from './frame-status';
 import { measureNaturalStoryHeight, storyFrameUrl, storyManagerUrl } from './frame-url';
 import { type LoadHandle, type LoadQueue, storyFrameQueue } from './load-queue';
+import { rememberPlaybackScroll } from './playback-scroll';
 import { openPausedFrame } from './paused-frame';
 import { useNearViewport } from './use-near-viewport';
+import { listenToStory } from '../canvas/frame-input';
 import { forwardZoomWheel } from './zoom-wheel';
 
 /** Body height before the story has been measured. */
 const PLACEHOLDER_HEIGHT = 160;
+const LOAD_TIMEOUT_MS = 20_000;
 const MIN_BODY_HEIGHT = 40;
 
 /** The height a frame's body is drawn at: `height` when given, else the story's measured height. */
@@ -40,10 +44,14 @@ interface StoryFrameProps {
   width: number;
   /** Fixed height; the story scrolls inside it. Without it the frame follows the story's height. */
   height?: number;
+  /** Provisional body size until this story has a stable natural measurement. */
+  estimatedHeight?: number;
   /** The item's note, shown under the header. */
   note?: string;
   /** Interactive and hot-reloading instead of frozen. */
   live?: boolean;
+  /** Playback may run while the comment surface owns input. */
+  inspecting?: boolean;
   /** Called when the Live switch is pressed. The frame switches either way; `live` changes override it. */
   onLiveChange?: (live: boolean) => void;
   /** Shows the remove button. */
@@ -133,8 +141,10 @@ export function StoryFrame({
   storyId,
   width,
   height,
+  estimatedHeight,
   note,
   live: liveProp = false,
+  inspecting = false,
   onLiveChange,
   onRemove,
   onOpenStory,
@@ -155,81 +165,177 @@ export function StoryFrame({
   queue = storyFrameQueue,
 }: StoryFrameProps) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  // The same element as state, so the overlay re-renders when an iframe comes or goes.
   const [iframeElement, setIframeElement] = useState<HTMLIFrameElement | null>(null);
-  const setIframe = useCallback((element: HTMLIFrameElement | null) => {
-    iframeRef.current = element;
-    setIframeElement(element);
-  }, []);
   const handleRef = useRef<LoadHandle | null>(null);
-  const near = useNearViewport(rootRef);
-  const [status, setStatus] = useState<FrameStatus>({ kind: 'idle' });
+  const classic = useNearViewport(rootRef);
+  const [load, setLoad] = useState<{ key: string; status: FrameStatus }>({ key: '', status: { kind: 'idle' } });
   const [measured, setMeasured] = useState<number | undefined>(undefined);
   /** Bumped to reload the iframe (Retry). */
   const [boot, setBoot] = useState(0);
   const [live, setLive] = useState(liveProp);
-  useEffect(() => setLive(liveProp), [liveProp]);
+  // Capture scroll before changing playback. A frozen document cannot resume
+  // its timers, so switching playback replaces only this frame's document.
+  const scroll = useRef<{ storyId: string; restore: ReturnType<typeof rememberPlaybackScroll> } | null>(null);
+  const playback = useCallback(
+    (next: boolean) => {
+      if (next === live) return;
+      const doc = iframeElement?.contentDocument;
+      scroll.current =
+        doc && new URL(doc.URL).searchParams.get('id') === storyId
+          ? { storyId, restore: rememberPlaybackScroll(doc) }
+          : null;
+      setLive(next);
+    },
+    [live, iframeElement, storyId],
+  );
+  const previousProp = useRef(liveProp);
+  useLayoutEffect(() => {
+    if (liveProp !== previousProp.current) playback(liveProp);
+    previousProp.current = liveProp;
+  }, [liveProp, playback]);
   const toggleLive = useCallback(
     (next: boolean) => {
-      setLive(next);
+      playback(next);
       onLiveChange?.(next);
     },
-    [onLiveChange],
+    [playback, onLiveChange],
   );
   const onMeasureRef = useRef(onMeasure);
   onMeasureRef.current = onMeasure;
 
   const src = storyFrameUrl(storyId, { live, base: document.baseURI, viewport, globals });
 
-  // Near the viewport: wait for a load slot, then mount the iframe. Far away: unmount it. A new src
-  // (Live switched) or Retry loads again from scratch, and so waits for a slot like any other load.
+  const key = src + '#' + boot;
+  // Only a requested paused tour destination may boot ahead of the camera.
+  // The manager aborts this lease on cancellation, departure or timeout.
+  const [tourLease, setTourLease] = useState<AbortSignal>();
   useEffect(() => {
-    if (!near || hold) {
-      setStatus({ kind: 'idle' });
+    const root = rootRef.current;
+    if (!root || live || !document.querySelector('meta[name="colab-guidance"]')) return;
+    const wake = (event: Event) => {
+      const signal = (event as CustomEvent<AbortSignal>).detail;
+      if (!signal || signal.aborted || typeof signal.addEventListener !== 'function') return;
+      setTourLease(signal);
+      signal.addEventListener('abort', () => setTourLease((current) => (current === signal ? undefined : current)), {
+        once: true,
+      });
+    };
+    root.addEventListener('colab-tour-wake', wake);
+    return () => root.removeEventListener('colab-tour-wake', wake);
+  }, [live]);
+  const touring = !!tourLease && !tourLease.aborted && !live;
+  // Preserve a ready, unchanged paused document while this ordered review
+  // is active. Unlike a wake, this signal cannot start or restart a load.
+  const [retainedTour, setRetainedTour] = useState<{ key: string; signal: AbortSignal }>();
+  const readyForTour = !live && !hold && load.key === key && load.status.kind === 'ready';
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root || !readyForTour || !document.querySelector('meta[name="colab-guidance"]')) return;
+    const retain = (event: Event) => {
+      const signal = (event as CustomEvent<AbortSignal>).detail;
+      if (!signal || signal.aborted || typeof signal.addEventListener !== 'function') return;
+      setRetainedTour({ key, signal });
+      signal.addEventListener(
+        'abort',
+        () => setRetainedTour((current) => (current?.signal === signal ? undefined : current)),
+        { once: true },
+      );
+    };
+    root.addEventListener('colab-tour-hold', retain);
+    return () => root.removeEventListener('colab-tour-hold', retain);
+  }, [readyForTour, key]);
+  const keep = readyForTour && retainedTour?.key === key && !retainedTour.signal.aborted;
+  const near = classic || touring || keep;
+  const failed = load.key === key && (load.status.kind === 'error' || load.status.kind === 'missing');
+  const status: FrameStatus = !near
+    ? { kind: 'idle' }
+    : load.key === key && (!hold || load.status.kind === 'ready')
+      ? load.status
+      : { kind: hold ? 'idle' : 'queued' };
+  const mounted = near && hasIframe(status);
+  useEffect(() => {
+    if (!near) {
+      // A jump back must not let the evicted iframe's ready status release its new queue slot.
+      setLoad((current) => (current.key ? { key: '', status: { kind: 'idle' } } : current));
       return;
     }
-    setStatus({ kind: 'queued' });
-    const handle = queue.enqueue(() => setStatus({ kind: 'loading' }));
+    if (hold) return;
+    setLoad({ key, status: { kind: 'queued' } });
+    const handle = queue.enqueue(() => setLoad({ key, status: { kind: 'loading' } }));
     handleRef.current = handle;
     return () => {
       handle.release();
       handleRef.current = null;
     };
-  }, [near, hold, queue, src, boot]);
+  }, [near, hold, queue, key]);
+  useEffect(() => {
+    if (touring && !hold) handleRef.current?.forceStart();
+  }, [touring, hold, key]);
 
-  const mounted = hasIframe(status);
-
-  // The slot is given back once the story has settled one way or another.
   useEffect(() => {
     if (status.kind === 'ready' || status.kind === 'missing' || status.kind === 'error') handleRef.current?.release();
-  }, [status.kind]);
+  }, [key, status.kind]);
+
+  useEffect(() => {
+    if (status.kind !== 'loading') return;
+    const timer = setTimeout(() => {
+      setLoad((current) =>
+        current.key === key && current.status.kind === 'loading'
+          ? { key, status: { kind: 'error', message: 'The story took too long to load', detail: '' } }
+          : current,
+      );
+    }, LOAD_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [key, status.kind]);
 
   // Follow the preview's state and size while the iframe is mounted. A height being dragged changes
   // on every move; only whether there is one matters here.
   const fixedHeight = height !== undefined;
-  useEffect(() => {
-    const iframe = iframeRef.current;
-    if (!mounted || !iframe) return;
+  useLayoutEffect(() => {
+    const iframe = iframeElement;
+    if (!mounted || !iframe || !iframe.hasAttribute('data-story-frame-iframe') || iframe.src !== src) return;
     let mutations: MutationObserver | undefined;
     let sizes: ResizeObserver | undefined;
     let unforward: (() => void) | undefined;
     let closePaused: (() => void) | undefined;
+    let disposeMeasurement: (() => void) | undefined;
+    let observed: Document | undefined;
+
+    let probe: ReturnType<typeof setInterval>;
+    let stopProbe: ReturnType<typeof setTimeout>;
+    const watchDocument = () => {
+      clearInterval(probe);
+      clearTimeout(stopProbe);
+      probe = setInterval(attach, 100);
+      stopProbe = setTimeout(() => clearInterval(probe), LOAD_TIMEOUT_MS);
+    };
 
     const attach = () => {
+      const doc = iframe.contentDocument;
+      if (
+        !doc?.body ||
+        doc.URL === 'about:blank' ||
+        !iframe.isConnected ||
+        !iframe.hasAttribute('data-story-frame-iframe')
+      )
+        return;
+      if (new URL(doc.URL).searchParams.get('id') !== storyId) return;
+      if (doc.readyState === 'loading' && !doc.getElementById('storybook-root')) return;
+      if (observed === doc) return;
+      clearInterval(probe);
+      observed = doc;
+      disposeMeasurement?.();
       mutations?.disconnect();
       sizes?.disconnect();
       unforward?.();
-      unforward = forwardZoomWheel(iframe);
+      const wheel = forwardZoomWheel(iframe, live && !!iframe.closest('[data-colab-canvas]'));
+      const input = listenToStory(iframe, doc, !live);
+      unforward = () => {
+        input?.();
+        wheel();
+      };
       closePaused?.();
       closePaused = undefined;
-      let doc: Document | null = null;
-      try {
-        doc = iframe.contentDocument;
-      } catch {
-        // cross-origin: not expected (same Storybook), nothing to read
-      }
-      if (!doc?.body) return;
       const previewDoc = doc;
       if (!live) closePaused = openPausedFrame(iframe, doc);
       if (fixedHeight && !doc.getElementById(SCROLL_STYLE_ID)) {
@@ -239,24 +345,74 @@ export function StoryFrame({
         style.textContent = 'html, body { overscroll-behavior: contain; }';
         doc.head.appendChild(style);
       }
-      const measure = () => {
-        if (!previewDoc.body.classList.contains('sb-show-main')) return;
-        const next = measureNaturalStoryHeight(previewDoc, iframe);
-        if (next === null) return;
-        setMeasured((current) => (current === next ? current : next));
-        onMeasureRef.current?.(next);
-      };
-      const update = () => {
-        const next = readPreviewStatus(previewDoc);
-        setStatus((current) => {
-          if (!hasIframe(current)) return current;
-          if (current.kind === next.kind && next.kind !== 'error') return current;
-          return next;
-        });
-        measure();
-      };
-      sizes = new ResizeObserver(measure);
       const root = previewDoc.getElementById('storybook-root');
+      const current = () =>
+        observed === previewDoc &&
+        iframe.isConnected &&
+        iframe.contentDocument === previewDoc &&
+        iframe.hasAttribute('data-story-frame-iframe');
+      const publish = (next: FrameStatus) => {
+        setLoad((state) => {
+          if (state.key !== key || !hasIframe(state.status)) return state;
+          if (state.status.kind === next.kind && next.kind !== 'error') return state;
+          return { key, status: next };
+        });
+      };
+      // Storybook shows the main body before the story has necessarily rendered. Do not replace
+      // a valid measurement with a height from the empty shell during this interval.
+      const measurement = stableMeasurement(
+        () => {
+          if (
+            !current() ||
+            readPreviewStatus(previewDoc).kind !== 'ready' ||
+            !root?.hasChildNodes() ||
+            root.getAttribute('aria-busy') === 'true'
+          )
+            return null;
+          return measureNaturalStoryHeight(previewDoc, iframe);
+        },
+        (next) => {
+          setMeasured(next);
+          onMeasureRef.current?.(next);
+          publish({ kind: 'ready' });
+        },
+      );
+      const update = () => {
+        if (!current()) return;
+        const next = readPreviewStatus(previewDoc);
+        if (next.kind !== 'ready') publish(next);
+        measurement.sample();
+      };
+      // A frozen Storybook document navigates on HMR without changing
+      // iframe.src. Cover its empty shell until its replacement has settled.
+      const leaving = () => {
+        if (!current()) return;
+        publish({ kind: 'loading' });
+        measurement.dispose();
+        sizes?.disconnect();
+        mutations?.disconnect();
+        watchDocument();
+      };
+      const life = new AbortController();
+      previewDoc.defaultView?.addEventListener('pagehide', leaving, { signal: life.signal });
+      previewDoc.fonts.addEventListener('loadingdone', measurement.sample);
+      let resize: number | undefined;
+      disposeMeasurement = () => {
+        if (resize !== undefined) cancelAnimationFrame(resize);
+        life.abort();
+        measurement.dispose();
+        previewDoc.fonts.removeEventListener('loadingdone', measurement.sample);
+      };
+      // Natural height measurement temporarily resizes the iframe. Never
+      // perform those writes inside ResizeObserver's delivery phase.
+      const Observer = previewDoc.defaultView?.ResizeObserver ?? ResizeObserver;
+      sizes = new Observer(() => {
+        if (resize !== undefined) return;
+        resize = requestAnimationFrame(() => {
+          resize = undefined;
+          measurement.sample();
+        });
+      });
       if (root) sizes.observe(root);
       mutations = new MutationObserver(() => {
         update();
@@ -264,30 +420,51 @@ export function StoryFrame({
         for (const child of Array.from(root?.children ?? [])) sizes?.observe(child);
       });
       mutations.observe(previewDoc.body, { attributes: true, attributeFilter: ['class'] });
-      if (root) mutations.observe(root, { childList: true });
+      if (root) mutations.observe(root, { childList: true, attributes: true, attributeFilter: ['aria-busy'] });
       const errorMessage = previewDoc.getElementById('error-message');
       if (errorMessage) mutations.observe(errorMessage, { childList: true, subtree: true, characterData: true });
       for (const child of Array.from(root?.children ?? [])) sizes.observe(child);
       update();
     };
 
+    // The ref initially points at about:blank. An unrelated image can delay iframe.load long
+    // after Storybook has rendered. Start observing the real document as soon as it appears.
+    // The load listener also handles late recovery after the deadline and same-frame reloads.
     iframe.addEventListener('load', attach);
+    watchDocument();
     attach();
     return () => {
+      observed = undefined;
+      clearTimeout(stopProbe);
+      clearInterval(probe);
+      disposeMeasurement?.();
       mutations?.disconnect();
       sizes?.disconnect();
       unforward?.();
       closePaused?.();
       iframe.removeEventListener('load', attach);
     };
-  }, [mounted, src, boot, fixedHeight, live]);
+  }, [mounted, iframeElement, key, fixedHeight, live, src, storyId, width]);
 
   const retry = useCallback(() => setBoot((value) => value + 1), []);
 
   const titles = storyFrameTitles(storyId, story);
-  const settledHeight = status.kind === 'missing' || status.kind === 'error' ? undefined : measured;
-  const bodyHeight = storyBodyHeight(height, settledHeight);
-
+  const bodyHeight = storyBodyHeight(height, measured ?? estimatedHeight);
+  const ready = status.kind === 'ready';
+  useLayoutEffect(() => {
+    if (!near || failed || scroll.current?.storyId !== storyId) scroll.current = null;
+    if (ready && scroll.current && iframeElement?.contentDocument && iframeElement.src === src) {
+      scroll.current.restore(iframeElement.contentDocument);
+      scroll.current = null;
+    }
+  }, [storyId, near, failed, ready, iframeElement, src]);
+  useLayoutEffect(() => {
+    if (!iframeElement || !inspecting) return;
+    iframeElement.inert = true;
+    return () => {
+      iframeElement.inert = false;
+    };
+  }, [iframeElement, inspecting]);
   return (
     <div ref={rootRef}>
       <StoryFrameView
@@ -299,6 +476,7 @@ export function StoryFrame({
         bodyHeight={bodyHeight}
         note={note}
         live={live}
+        inspecting={inspecting}
         status={status}
         onLiveChange={toggleLive}
         onRemove={onRemove}
@@ -312,18 +490,16 @@ export function StoryFrame({
         noteMode={noteMode}
         fit={fit}
         headerActions={headerActions}
-        overlay={overlay?.({ iframe: mounted ? iframeElement : null, status })}
+        overlay={overlay?.({ iframe: ready ? iframeElement : null, status })}
       >
         {mounted && (
           <iframe
-            key={`${src}#${boot}`}
-            ref={setIframe}
+            key={key}
+            ref={setIframeElement}
             src={src}
             title={titles.full}
             data-story-frame-iframe=""
-            // Frozen frames take no input (pickers can still see into them); a live one is a normal,
-            // interactive story.
-            tabIndex={live ? undefined : -1}
+            tabIndex={live && ready && !inspecting ? undefined : -1}
           />
         )}
       </StoryFrameView>

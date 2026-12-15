@@ -1,4 +1,5 @@
 // Node-side preset: collection storage over Storybook's server channel. The MCP endpoint is added here too.
+import { fileURLToPath } from 'node:url';
 import { isAbsolute, join, resolve } from 'node:path';
 
 import type { Options } from 'storybook/internal/types';
@@ -8,7 +9,7 @@ import { PAUSED_TIMERS_SCRIPT } from './paused-timers';
 import { registerCollectionChannel } from './server/collection-channel';
 import { collectionEntryPresets } from './server/collection-index';
 import { getCollectionStore } from './server/collection-store';
-import { type DevServerApp, registerColabMcp } from './server/mcp/dev-server';
+import { type DevServerApp, guidanceEnabled, registerColabMcp } from './server/mcp/dev-server';
 
 /** Addon options, set in `.storybook/main` as `{ name: 'storybook-addon-colab', options: { collectionDir } }`. */
 export interface ColabAddonOptions {
@@ -66,4 +67,17 @@ export const { stories, experimental_indexers, viteFinal, tags, storyIndexGenera
 // Paused story frames stop JavaScript animations too, including loops that hold the browser's timer
 // functions from before Storybook's freezer replaced them. Must run before any module, so it goes
 // first in the preview's <head>. See src/paused-timers.ts.
-export const previewHead = (head = '') => `${PAUSED_TIMERS_SCRIPT}\n${head}`;
+export const previewHead = (head = '', options?: Options) =>
+  `${PAUSED_TIMERS_SCRIPT}\n${options && guidanceEnabled(options) ? '<meta name="colab-guidance">' : ''}${head}`;
+
+export const managerEntries = (entries: string[], options: Options) =>
+  guidanceEnabled(options) ? [...entries, fileURLToPath(new URL('./guide-manager.js', import.meta.url))] : entries;
+
+// The same preset loads in the dev server and its attached CLI. No actions are exposed without opt-in.
+export async function services<T>(entries: T): Promise<T> {
+  if (process.env.COLAB_GUIDANCE === '1') {
+    const { registerGuideToolset } = await import('./guidance/toolset');
+    registerGuideToolset();
+  }
+  return entries;
+}

@@ -31,9 +31,9 @@ Each collection is a JSON file in your repository, so collections can be committ
      <img src="https://raw.githubusercontent.com/winkerVSbecks/addon-colab/main/assets/screenshots/canvas.png" alt="The Button story being dragged by its title bar on the canvas: it has snapped into line with the Header story above it, and guide lines run along their shared left and right edges and centres." width="800">
    </picture>
 
-3. **Interact with a story.** Stories are paused when they load (animations stopped, no hot reload), so a collection of many stories stays quiet. Press **Paused** in a story's header to make it live: click its buttons, type in its inputs, and see code changes hot-reload.
+3. **Interact with a story.** Stories are paused when they load (animations stopped, no hot reload), so a collection of many stories stays quiet. Press **Live** in a story's header to make it live: click its buttons, type in its inputs, and see code changes hot-reload.
 
-4. **Comment.** Turn on **Comments** in the collection toolbar, or press <kbd>C</kbd>: the thread sidebar opens and comment mode is on. The element under the pointer is highlighted with a label such as `button “Sign up”`. Click it, write your comment and press **Comment** or <kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>Enter</kbd>. A pin marks the element. Click the empty part of a story to comment on the whole story. See [Comments and threads](#comments-and-threads).
+4. **Comment.** Double-click a paused preview to play and inspect just that story. Click the highlighted element to open the composer, then press **Comment** to post. Press <kbd>Esc</kbd> to leave inspection and interact with the live story. See [Comments and threads](#comments-and-threads).
 
    <picture>
      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/winkerVSbecks/addon-colab/main/assets/screenshots/commenting-dark.png">
@@ -149,12 +149,12 @@ addons: [{ name: 'storybook-addon-colab', options: { publishCollections: false }
   </picture>
 
 - **Adding stories.** Drag a story from Storybook's sidebar and drop it on the canvas where it should go. **Add stories…** in the collection menu adds several at the end. **Add to collection** in Storybook's toolbar (shown while a story is open) adds that story to the end of a collection you pick. Its **New collection…** creates a collection with the story already in it, so the first story needs no collection made beforehand. A story can be in a collection more than once, for example at two viewports.
-- **Each story's header** has a grip, the story's title, its open thread count, its viewport menu, **Paused** or **Live**, an **Open** button, and **✕** to remove it from the collection. Removing shows an **Undo** button for 10 seconds. The controls show while the pointer is over the story, when it is selected, or when keyboard focus is in it; the thread count, a temporary width and **Live** always show.
-- **Select a story** by clicking its title (or pressing <kbd>Enter</kbd> on it), as in design tools. The selected story is outlined, and the URL gets `&frame=<item id>`, so you can link to it. <kbd>Delete</kbd> or <kbd>Backspace</kbd> removes it (with **Undo**); <kbd>Esc</kbd> or a click on the canvas clears the selection.
+- **Each story's header** has a move handle shown on keyboard focus, the story's title, its open thread count, its viewport menu, **Live** or **Pause**, an **Open** button, and **✕** to remove it from the collection. Removing shows an **Undo** button for 10 seconds. The controls show while the pointer is over the story, when it is selected, or when keyboard focus is in it; the thread count, a temporary width and **Pause** always show.
+- **Select a story** by clicking its title or paused preview, or pressing <kbd>Enter</kbd> on the title. Hold <kbd>Shift</kbd> and click to toggle individual stories. Drag on the empty canvas to select intersecting stories, holding <kbd>Shift</kbd> to extend the selection. The last selected story gets a shareable `&frame=<item id>` in the URL. <kbd>Delete</kbd> or <kbd>Backspace</kbd> removes a single selected story. Press <kbd>Esc</kbd> or click the empty canvas to clear the selection.
 - **Open a story** in Storybook by double-clicking its title or with its **Open** button. Storybook's toolbar then shows **Back to <collection>**, which returns to the canvas with that story selected.
 - **Order.** A collection's stories have an order: at first, the order they were added in. The canvas lays out stories you haven't placed in that order. **Arrange** lays every story out in its current reading order on the canvas (top to bottom, then left to right) and saves that as the new order, so tabbing through the stories and grouping threads by story follow it. An agent can change the order too (`reorder_stories`).
 - **Notes.** A story can have a short note (what to look at), shown under its header. Notes are set by an agent (`set_story_note`) or in the file; the page doesn't edit them yet.
-- **Paused and Live.** Stories load paused: Storybook's `freeze=finished` mode, with animations stopped and no hot reload. Paused stops JavaScript animations too (animation frames, timers, video and SVG animations), including loops started by libraries your `.storybook/preview` imports. Work in Web Workers keeps running. A paused story doesn't respond to presses or typing, and its scripts don't see the pointer (CSS hover styles still show), but tools that pick an element on the page (devtools' inspector, an AI app's commenting tool) can still pick its elements. The button in the story's header names its state: **Paused** (pause icon) or **Live** (play icon). Press **Paused** to reload the story live, so you can interact with it, its play function runs, and code changes hot-reload; press **Live** to pause it again. Live isn't saved: stories are paused again when you reopen the collection.
+- **Paused and Live.** Stories load paused: Storybook's `freeze=finished` mode, with animations stopped and no hot reload. Paused stops JavaScript animations too (animation frames, timers, video and SVG animations), including loops started by libraries your `.storybook/preview` imports. Work in Web Workers keeps running. A paused story doesn't respond to presses or typing, and its scripts don't see the pointer (CSS hover styles still show), but tools that pick an element on the page (devtools' inspector, an AI app's commenting tool) can still pick its elements. Press **Live** to reload that story with interaction, play functions and hot reloading enabled. Press **Pause** to freeze it again. Playback resets when you reload the collection.
 - **Loading.** Each story renders in its own iframe, like on its own Storybook page. Only stories near the visible part of the canvas are loaded (a few at a time); stories far away are unloaded and keep their size.
 - **Zoom.** The canvas has its own zoom (see [The canvas](#the-canvas)). Storybook's zoom is set to 100% when a collection opens and stays there, so there is only one zoom. Pins and highlights stay on their elements at any zoom, and the thread sidebar keeps its size.
 - A story whose file was deleted or renamed shows **This story no longer exists** with a **Remove** button, and comes back by itself when the file returns. A story that fails to load shows the error and a **Retry** button.
@@ -196,7 +196,7 @@ The story is loaded with Storybook's `viewport` global set to the chosen viewpor
 Every collection shows its stories at full size on a surface you can pan and zoom. At 100% zoom a story is the same size as on its own page, pixel for pixel. Each story sits where you put it; stories you haven't placed are laid out in the collection's arrangement, in list order, below the ones you have.
 
 - **Arrange** in the collection toolbar lays every story out once, in the order they read on the canvas now (top to bottom, then left to right): **Grid** (rows of up to four that wrap), **Rows** (one story per row, left edges aligned) or **Columns** (side by side, tops aligned). It saves that reading order as the collection's order, saves the arrangement and clears every story's position in one save, then zooms to fit; arranging again changes nothing. It is an action, not a mode: drag any story anywhere afterwards.
-- **Pan** by dragging the empty background, with the wheel or a trackpad, or by holding <kbd>Space</kbd> (or the middle mouse button) and dragging anywhere, stories included. With the canvas focused, the arrow keys pan too.
+- **Pan** with the wheel or a trackpad, or hold <kbd>Space</kbd> or the middle mouse button and drag across the canvas, including stories. Use <kbd>H</kbd> for the hand tool and <kbd>V</kbd> to return to selection. With the canvas focused, the arrow keys pan too.
 - **Zoom** with a pinch, <kbd>⌘</kbd>/<kbd>Ctrl</kbd>+wheel (around the pointer), or the zoom panel in the canvas's bottom-right corner: zoom out, the zoom level (click for 100%), zoom in, and zoom to fit every story. <kbd>Tab</kbd> reaches the panel after the last story. Keys, with the canvas focused: <kbd>+</kbd> and <kbd>-</kbd>, <kbd>0</kbd> for 100%, <kbd>Shift</kbd>+<kbd>1</kbd> to fit. Zoom only scales the picture: each story keeps rendering at its own width.
 - **Background.** The paintbrush button at the end of the zoom panel opens **Canvas background**: **Show dots** turns the dot grid on or off, and **Background** sets the colour behind the stories: **Theme** (Storybook's theme, the default), **White**, **Light grey**, **Dark grey** or **Black**. On a fixed colour, story titles and the zoom panel use the light or dark theme that reads on it. It is your own setting, kept in this browser for every collection; it is never saved in the collection file.
 - **Move a story** by dragging its title bar (hold <kbd>Shift</kbd>, before or during the drag, to move it only across or only up and down, whichever way you drag further), or focus its grip and press the arrow keys (10 pixels; 50 with <kbd>Shift</kbd>). The new position is read out. Drop a story from Storybook's sidebar where you want it on the canvas.
@@ -220,11 +220,11 @@ A thread is a conversation pinned to one of three places:
 
 ### Adding a comment
 
-1. Turn on **Comments** in the collection toolbar, or press <kbd>C</kbd>. The thread sidebar opens and comment mode is on: the stories stop taking clicks (live ones included) so a click picks what to comment on.
+1. Pins are visible by default. Double-click a paused preview or press <kbd>I</kbd> on its title to inspect it. This makes just that story live while clicks still pick elements. Press <kbd>Esc</kbd> after closing the composer to exit inspection and keep the story live. For collection-wide commenting, turn on **Comments** or press <kbd>C</kbd> to open the sidebar.
 2. Point at what you want to comment on. The highlight shows what a click would pick, with a label such as `button “Sign up”`. Interactive elements win over what is inside them: pointing at a button's icon picks the button. Hold <kbd>Alt</kbd>/<kbd>⌥</kbd> to pick the exact element under the pointer instead.
 3. Click. A new pin marks the spot and a box opens beside it. Write your comment and press **Comment** or <kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>Enter</kbd>. **Cancel** throws the draft away.
 
-   The box doesn't block the page. While it is open you can pan and zoom, and use the thread sidebar: filter it, open threads and read them. <kbd>Esc</kbd>, or a click outside the stories, closes the box but keeps what you typed with its pin; click the pin to bring the box back. A click on another story while the box has text brings the box back into view instead of starting a second comment.
+   You can pan and zoom while the composer is open. Clicking outside dismisses an empty draft, including a draft containing only spaces. A draft with text stays available at its pin until you post or cancel it.
 
    A comment or reply can be up to 10,000 characters (about 1,500 words). From 9,000 characters the box counts them; past 10,000 it says how many characters are over, and **Comment** or **Reply** (and <kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>Enter</kbd>) do nothing until the text is shorter, so nothing you typed is lost. Split a long comment into a comment and replies.
 
@@ -269,7 +269,7 @@ On a collection page:
 | <kbd>↓</kbd>, <kbd>Enter</kbd> or <kbd>Space</kbd>                                       | the collection's name, Arrange or the viewport menu's button | Open the menu                                                        |
 | Arrow keys, <kbd>Home</kbd>, <kbd>End</kbd>                                              | an open menu                                                 | Move between items; <kbd>Enter</kbd> chooses, <kbd>Esc</kbd> closes  |
 
-Keys pressed inside a live story belong to the story, apart from <kbd>C</kbd> and <kbd>Esc</kbd> for comment mode. <kbd>C</kbd> doesn't work while focus is in Storybook's own UI (the sidebar, the toolbar); click the collection page first.
+Inside a live story you can type and use its controls. Space-drag and middle-drag still pan the canvas over the preview. Focus the collection to use its shortcuts.
 
 ### How comment pins find their element, and when they don't
 
@@ -426,6 +426,55 @@ The endpoint has no authentication, like the rest of Storybook's dev server. Any
   `allowedHosts: true` turns the check off entirely; avoid it.
 
   `allowedHosts` does not make the endpoint private: anyone who can reach your machine's IP address can still read and write collections. Do not use `--host 0.0.0.0` on a network you don't trust.
+
+### Guide the visible local Storybook
+
+For a private review, opt in when starting Storybook on the Mac. Leave exactly one manager tab visible at `http://127.0.0.1:7178/`. There is no pairing step. Restart without the flag to turn guidance off.
+
+```sh
+COLAB_GUIDANCE=1 node_modules/.bin/storybook dev --host 127.0.0.1 --exact-port -p 7178 --ci
+```
+
+From the same project directory and OS account, use Storybook's attached tools CLI. Use `find_stories` or `get_collection` for IDs. Replace these example IDs and widths with your own.
+
+```sh
+export COLAB_GUIDANCE=1
+node_modules/.bin/storybook tools --attach --port 7178 colab-guide --help
+node_modules/.bin/storybook tools --attach --port 7178 --json colab-guide show-story --storyId page--home
+node_modules/.bin/storybook tools --attach --port 7178 --json colab-guide show-story --storyId page--home --anchorKind heading --anchor "Recent activity"
+node_modules/.bin/storybook tools --attach --port 7178 --json colab-guide show-collection --collectionId review
+node_modules/.bin/storybook tools --attach --port 7178 --json colab-guide show-collection --collectionId review --itemId item-3 --viewport 390 --anchorKind id --anchor activity
+```
+
+The CLI returns `confirmed: true` only after the visible manager acknowledges the exact target. The direct local `node node_modules/storybook-addon-colab/dist/guide.js PORT story STORY_ID` and `… PORT collection COLLECTION_ID` commands return `ok: true` and `visible: true` instead.
+
+Both forms accept `heading` plus an exact accessible name or `id` plus a stable HTML ID. A jump scrolls or moves the collection camera once and outlines the target for three seconds. It leaves paused frames paused. Guidance uses Storybook 11's embed setting during standalone story selection to skip play. Stories that require play to mount may time out.
+
+- A missed target can leave the requested story open. The guide never tries a different heading, frame or width.
+- Visibility means the browser reports a visible top-level manager on this exact origin. Other windows count even when unfocused. No visible tab, several visible tabs, a nonresponding manager or a change of tabs fails the request. Reload a disconnected manager after restarting the server.
+- Commands expire in ten seconds. Only trusted local code should use this mode. Both CLI forms share the same owner-private Unix socket. The toolset rejects SDK and MCP transport. Guidance is unavailable through the collection MCP endpoint. Sandboxed clients need local socket access. No guidance endpoint runs in a static build.
+
+#### Walk through pinned comments
+
+Open the collection first. For a foreground tour, supply its ID and an ordered list of up to 20 thread IDs from that collection. Use the same project directory, account and opt-in as above.
+
+```sh
+COLAB_GUIDANCE=1 node node_modules/storybook-addon-colab/dist/guide.js 7178 tour-session review pin-a,pin-b
+```
+
+Send one JSON line at a time. Wait for each confirmed pin and use its ID as the next `from`. Resolved stops are skipped. A missing or ambiguous target fails the move.
+
+```jsonl
+{"seq":1,"action":"show","pin":"pin-a"}
+{"seq":2,"action":"next","from":"pin-a"}
+{"seq":3,"action":"end"}
+```
+
+Use `previous` to go back. While viewing a tour, use the left and right arrow keys outside story controls and text fields, or Escape to leave it. End the session when done. It expires after 90 seconds idle or 10 minutes total.
+
+Only with approval to resolve the prior thread, include `"resolve":"pin-a"` in the second line. The write starts after the new target is confirmed. Wait for a separate `"resolution":"confirmed"` result before reporting the change. Each sequence number runs at most once.
+
+An authorized local stdio client can substitute `tour-mcp` for `tour-session` to keep one foreground attachment open. Call `tour_turn` with the same fields and check `tour_resolution` by sequence number before ending. This process has no remote listener and does not register itself with any host.
 
 ## Collection file format
 

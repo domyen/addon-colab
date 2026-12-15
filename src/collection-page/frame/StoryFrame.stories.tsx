@@ -40,7 +40,7 @@ const waitForStatus = async (canvasElement: HTMLElement, status: string) =>
     { timeout: 10000 },
   );
 
-/** The text the header's Paused/Live button shows, for each frame in the story. */
+/** The text the header's Live/Pause button shows, for each frame in the story. */
 const liveLabels = (canvasElement: HTMLElement) =>
   [...canvasElement.querySelectorAll('[data-story-frame-live-toggle] span > span:not([aria-hidden])')].map(
     (label) => label.textContent,
@@ -52,7 +52,7 @@ export const Paused: Story = {
   args: { onRemove: () => {} },
   play: async ({ canvasElement }) => {
     await waitForStatus(canvasElement, 'ready');
-    await expect(liveLabels(canvasElement)).toEqual(['Paused', 'Paused']);
+    await expect(liveLabels(canvasElement)).toEqual(['Live', 'Live']);
   },
 };
 
@@ -63,7 +63,7 @@ export const Live: Story = {
   play: async ({ canvasElement }) => {
     await waitForStatus(canvasElement, 'ready');
     await expect(canvasElement.querySelector('[data-story-frame-live]')).not.toBeNull();
-    await expect(liveLabels(canvasElement)).toEqual(['Live', 'Live']);
+    await expect(liveLabels(canvasElement)).toEqual(['Pause', 'Pause']);
   },
 };
 
@@ -72,7 +72,7 @@ export const WithNote: Story = {
   decorators: themed,
   args: {
     storyId: 'example-header--logged-in',
-    // Narrow enough that the header (and its Paused/Live switch) fits each light/dark pane.
+    // Narrow enough that the header (and its Live/Pause button) fits each light/dark pane.
     width: 420,
     note: 'Check the avatar spacing against the new header spec.',
     onRemove: () => {},

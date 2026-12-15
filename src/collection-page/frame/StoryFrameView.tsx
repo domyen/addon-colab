@@ -1,6 +1,6 @@
 /**
- * How a story frame looks, without any loading logic: a header (the story's title; a Paused/Live
- * switch; a remove button), the item's note, and a body of a given size that holds the story's iframe
+ * How a story frame looks, without any loading logic: a header (the story's title; a Live/Pause
+ * action; a remove button), the item's note, and a body of a given size that holds the story's iframe
  * or a message. `StoryFrame` drives it; stories render it directly to show every state.
  *
  * The title opens the story in Storybook on a click. With `onSelect` (the canvas) a click on the title
@@ -13,7 +13,7 @@
  */
 import React, { type ReactNode } from 'react';
 
-import { Button, ToggleButton } from 'storybook/internal/components';
+import { Button } from 'storybook/internal/components';
 import { CloseIcon, ShareAltIcon, PlayIcon } from '@storybook/icons';
 import { styled } from 'storybook/theming/emotion';
 
@@ -33,6 +33,7 @@ interface StoryFrameViewProps {
   bodyHeight: number;
   note?: string;
   live: boolean;
+  inspecting?: boolean;
   status: FrameStatus;
   onLiveChange?: (live: boolean) => void;
   onRemove?: () => void;
@@ -62,7 +63,7 @@ interface StoryFrameViewProps {
    * centred horizontally; `scale` is then ignored.
    */
   fit?: { width: number; height: number };
-  /** Shown in the header before the Live switch. */
+  /** Shown in the header before the Live/Pause button. */
   headerActions?: ReactNode;
   /** Drawn over the body, above the story and its status messages. */
   overlay?: ReactNode;
@@ -142,7 +143,7 @@ const TitleLink = styled.a(({ theme }) => ({
   '&:focus-visible': { outline: `2px solid ${theme.color.secondary}`, outlineOffset: -2 },
 }));
 
-/** Holds both state names in one cell so the button is as wide as the longer one and never moves. */
+/** Holds both action labels in one cell so the button is as wide as the longer one and never moves. */
 const LiveLabel = styled.span({
   display: 'inline-grid',
   '& > span': { gridArea: '1 / 1', textAlign: 'center' },
@@ -170,8 +171,8 @@ const Body = styled.div(({ theme }) => ({
   // Stories render on the preview's background (white unless a story sets one), as in Storybook's Canvas tab.
   background: theme.background.preview ?? '#ffffff',
   '&[data-status="idle"], &[data-status="queued"], &[data-fitted]': { background: theme.background.app },
-  '& iframe': { display: 'block', border: 0, width: '100%', height: '100%', background: 'transparent' },
   '&[data-status="loading"] iframe': { visibility: 'hidden' },
+  '& iframe': { display: 'block', border: 0, width: '100%', height: '100%', background: 'transparent' },
 }));
 
 /** Holds the iframe at the story's own size, scaled to fit the body. */
@@ -271,6 +272,7 @@ export function StoryFrameView({
   bodyHeight,
   note,
   live,
+  inspecting,
   status,
   onLiveChange,
   onRemove,
@@ -293,9 +295,13 @@ export function StoryFrameView({
   const bodyWidth = fit ? fit.width : Math.round(width * scale);
   const bodyBoxHeight = fit ? fit.height : Math.round(bodyHeight * scale);
   const stageLeft = fit ? Math.max(0, Math.round((fit.width - width * drawScale) / 2)) : 0;
-  const liveHint = live
-    ? 'Live: interactive and hot-reloads. Press to pause'
-    : 'Paused: animations stopped, no interaction. Press to make live';
+  const liveAction = live ? 'Pause' : 'Live';
+  const liveHint = live ? 'Pause this preview' : 'Interact with this story instead of inspecting elements';
+  const liveStatus = live
+    ? inspecting
+      ? 'Preview is playing. Escape exits inspection.'
+      : 'Preview is live and interactive.'
+    : 'Preview is paused.';
   // Modified and middle clicks keep the link's own behaviour (a new tab or window).
   const plain = (event: React.MouseEvent) =>
     event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
@@ -315,7 +321,7 @@ export function StoryFrameView({
     onOpenStory(storyId);
   };
   const titleHint = onSelect
-    ? `${fullTitle}. Click to select, double-click to open in Storybook`
+    ? `${fullTitle}. Click to select, Shift-click to toggle, double-click to open in Storybook. Press I to play and inspect this preview`
     : `${fullTitle}. Open in Storybook`;
   // A control that only shows on hover, selection or focus.
   const hoverOnly = controls === 'hover' ? { 'data-story-frame-hover-only': '' } : {};
@@ -323,6 +329,7 @@ export function StoryFrameView({
   return (
     <Root
       data-story-frame={storyId}
+      data-story-frame-width={width}
       data-story-frame-status={status.kind}
       data-story-frame-live={live ? '' : undefined}
       data-story-frame-narrow={width < NARROW_STORY_WIDTH ? '' : undefined}
@@ -339,6 +346,7 @@ export function StoryFrameView({
           title={titleHint}
           aria-current={selected ? 'true' : undefined}
           data-story-frame-title=""
+          aria-keyshortcuts={onSelect ? 'I' : undefined}
           onClick={onTitleClick}
           onDoubleClick={onTitleDoubleClick}
         >
@@ -347,24 +355,26 @@ export function StoryFrameView({
         <Actions>
           {headerActions}
           {onLiveChange && (
-            <ToggleButton
-              pressed={live}
+            <Button
               variant="ghost"
               padding="small"
               size="small"
-              ariaLabel={liveHint}
+              ariaLabel={liveAction}
+              ariaDescription={liveStatus}
+              // Storybook 11 RC tooltips clear aria-describedby. Stable builds use the ID reference first.
+              aria-description={liveStatus}
               tooltip={liveHint}
               data-story-frame-live-toggle=""
-              // A live frame says so even when its other controls are hidden.
+              // Keep Pause in reach whenever the preview is running.
               {...(live ? {} : hoverOnly)}
               onClick={() => onLiveChange(!live)}
             >
-              {live ? <PlayIcon /> : <PauseIcon />}
+              {live ? <PauseIcon /> : <PlayIcon />}
               <LiveLabel>
-                <span>{live ? 'Live' : 'Paused'}</span>
-                <span aria-hidden="true">{live ? 'Paused' : 'Live'}</span>
+                <span>{liveAction}</span>
+                <span aria-hidden="true">{live ? 'Live' : 'Pause'}</span>
               </LiveLabel>
-            </ToggleButton>
+            </Button>
           )}
           {onSelect && onOpenStory && (
             <Button

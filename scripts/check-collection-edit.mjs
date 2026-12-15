@@ -69,9 +69,9 @@ const marked = () =>
     );
   });
 
-/** Presses item `id`'s grip and drags it by (dx, dy) screen px. */
-async function dragGrip(id, dx, dy) {
-  const grip = await boxInPage(page, `[data-colab-item="${id}"] [data-colab-item-grip]`);
+/** Presses item `id`'s title and drags it by (dx, dy) screen px. */
+async function dragTitle(id, dx, dy) {
+  const grip = await boxInPage(page, `[data-colab-item="${id}"] [data-story-frame-title]`);
   const from = { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 };
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
@@ -104,7 +104,7 @@ await mark();
 const before = await marked();
 const [x0, y0] = (await shownPosition('item-3')).split(',').map(Number);
 const scale = await zoom();
-await dragGrip('item-3', 100, 60);
+await dragTitle('item-3', 100, 60);
 const savedAt = readCollection().items.find((item) => item.id === 'item-3').position;
 check(
   'dragging a grip moves the story on the canvas and saves where it is',

@@ -1,41 +1,49 @@
-/**
- * Whether the collection page is parked: kept alive but hidden while another story is shown
- * (`keep-alive.tsx`). A parked page is invisible and inert, but listeners it put on the preview's
- * `document` still hear the story's keys, so they check this first. A page that is shown again is not
- * mounted again either, so what it does on mount and must redo on return listens to `onCollectionShown`.
- * Kept on `globalThis`, so the page and the host agree even if a module is loaded twice (hot reload).
- */
-const KEY = Symbol.for('storybook-addon-colab/collection-parked-state');
+/** The preview has one keyboard and selection owner, including across addon module reloads. */
+import { useSyncExternalStore } from 'react';
 
+const KEY = Symbol.for('storybook-addon-colab/collection-parked-state');
 interface ParkedState {
+  key?: string;
   parked: boolean;
   shown: Set<() => void>;
+  changed: Set<() => void>;
 }
-
 type Store = { [KEY]?: ParkedState };
 
 function state(): ParkedState {
   const store = globalThis as Store;
-  store[KEY] ??= { parked: false, shown: new Set() };
-  return store[KEY];
+  return (store[KEY] ??= { parked: false, shown: new Set(), changed: new Set() });
 }
 
-export function isCollectionParked(): boolean {
-  return state().parked;
-}
-
-/**
- * `notify: false` when the page shown is not the one that was parked (another collection replaces it):
- * the parked page is about to unmount, and the new one does its mount work anyway.
- */
-export function setCollectionParked(parked: boolean, { notify = true }: { notify?: boolean } = {}): void {
+/** Event handlers check synchronously, even during React's commit. */
+export function isCollectionParked(key?: string): boolean {
   const current = state();
-  const wasParked = current.parked;
-  current.parked = parked;
-  if (notify && wasParked && !parked) for (const listener of [...current.shown]) listener();
+  return current.parked || (key !== undefined && current.key !== undefined && key !== current.key);
 }
 
-/** Calls `listener` each time a parked page is shown again. Returns the unsubscribe function. */
+export function setCollectionParked(parked: boolean, { key, notify = true }: { key?: string; notify?: boolean } = {}) {
+  const current = state();
+  if (current.parked === parked && current.key === key) return;
+  current.parked = parked;
+  current.key = key;
+  for (const listener of [...current.changed]) listener();
+  if (notify && !parked) for (const listener of [...current.shown]) listener();
+}
+
+function subscribe(listener: () => void) {
+  const { changed } = state();
+  changed.add(listener);
+  return () => changed.delete(listener);
+}
+
+export function useParked(key: string) {
+  return useSyncExternalStore(
+    subscribe,
+    () => isCollectionParked(key),
+    () => false,
+  );
+}
+
 export function onCollectionShown(listener: () => void): () => void {
   const { shown } = state();
   shown.add(listener);

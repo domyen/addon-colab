@@ -194,12 +194,14 @@ const area = await boxInPage(page, '[data-colab-canvas]');
 const empty = { x: area.x + area.width - 30, y: area.y + area.height - 80 };
 const first = s.items[0];
 await page.mouse.move(empty.x, empty.y);
+await page.keyboard.down('Space');
 await page.mouse.down();
 await page.mouse.move(empty.x - 100, empty.y - 60, { steps: 8 });
 await page.mouse.up();
+await page.keyboard.up('Space');
 let after = await state(page);
 check(
-  'dragging the background pans by the drag',
+  'Space-dragging the background pans by the drag',
   near(after.items[0].left, first.left - 100) && near(after.items[0].top, first.top - 60),
   { before: first, after: after.items[0] },
 );
@@ -226,12 +228,35 @@ const visible = wheel.items.find(
 const story = await boxInPage(page, `[data-colab-item="${visible.id}"] [data-story-frame] > header`);
 // Space is a key on the canvas page: focus is there once the user has clicked it.
 await preview.locator('[data-colab-canvas]').focus();
+const panX = story.x + story.width / 2;
+const panY = story.y + story.height / 2;
+const cursorAt = (x, y) =>
+  page.evaluate(
+    ({ x, y }) => {
+      const iframe = document.querySelector('#storybook-preview-iframe');
+      const box = iframe.getBoundingClientRect();
+      const hit = iframe.contentDocument.elementFromPoint(x - box.left, y - box.top);
+      return iframe.contentWindow.getComputedStyle(hit).cursor;
+    },
+    { x, y },
+  );
+await page.mouse.move(panX, panY);
+const resting = await cursorAt(panX, panY);
 await page.keyboard.down('Space');
-await page.mouse.move(story.x + story.width / 2, story.y + story.height / 2);
+const hoverHand = await cursorAt(panX, panY);
 await page.mouse.down();
-await page.mouse.move(story.x + story.width / 2 + 50, story.y + story.height / 2 + 20, { steps: 5 });
+const pressedHand = await cursorAt(panX, panY);
+await page.mouse.move(panX + 50, panY + 20, { steps: 5 });
+const movingHand = await cursorAt(panX + 50, panY + 20);
 await page.mouse.up();
+const releasedHand = await cursorAt(panX + 50, panY + 20);
 await page.keyboard.up('Space');
+const hands = [hoverHand, pressedHand, movingHand, releasedHand, await cursorAt(panX + 50, panY + 20)];
+check(
+  'the hand closes only during the pan and restores the header cursor',
+  same(hands, ['grab', 'grabbing', 'grabbing', 'grab', resting]),
+  hands,
+);
 let spaced = await state(page);
 const was = wheel.items.find((item) => item.id === visible.id);
 const now = spaced.items.find((item) => item.id === visible.id);

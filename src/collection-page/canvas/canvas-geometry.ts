@@ -163,6 +163,19 @@ export function focusViewport(
   };
 }
 
+/** Centre the pin with its element when they fit. A page-sized target must not shrink the pin. */
+export function focusPinViewport(pin: Rect, element: Rect, area: Size, currentZoom: number): Viewport {
+  const zoom = Math.max(1, currentZoom);
+  const center = (start: number, length: number, target: number, span: number, available: number) => {
+    const low = Math.min(start, target);
+    const high = Math.max(start + length, target + span);
+    return (high - low) * zoom <= available - 2 * LAYOUT_GAP ? (low + high) / 2 : start + length / 2;
+  };
+  const x = center(pin.x, pin.width, element.x, element.width, area.width);
+  const y = center(pin.y, pin.height, element.y, element.height, area.height);
+  return focusViewport({ x, y, width: 0, height: 0 }, area, { maxZoom: zoom, padding: 0 });
+}
+
 /**
  * The view part `t` (0 to 1) of the way from one view to another in a screen of `size`: the world
  * point at the screen's middle moves in a straight line and the zoom changes evenly in scale (so

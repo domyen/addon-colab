@@ -127,7 +127,7 @@ await page.waitForTimeout(400);
 const after = (await spinner())?.state.transform;
 check('… and does not move', before === after, { before, after });
 
-// The header button names the current state and keeps its width.
+// The header button names the next action and keeps its width.
 const toggle = page.locator('[data-story-frame]').first().locator('[data-story-frame-live-toggle]');
 const toggleState = () =>
   toggle.evaluate((el) => {
@@ -135,7 +135,7 @@ const toggleState = () =>
     return {
       name: el.getAttribute('aria-label'),
       text: label?.textContent,
-      pressed: el.getAttribute('aria-checked'),
+      description: el.ownerDocument.getElementById(el.getAttribute('aria-describedby'))?.textContent,
       icon: el.querySelector('svg')?.outerHTML.length,
       width: el.getBoundingClientRect().width,
     };
@@ -144,10 +144,14 @@ const paused = await toggleState();
 const pausedByName = await page
   .locator('[data-story-frame]')
   .first()
-  .getByRole('switch', { name: 'Paused: animations stopped, no interaction. Press to make live' })
+  .getByRole('button', { name: 'Live', exact: true })
   .count();
-check('a paused story\'s button reads "Paused"', paused.text === 'Paused' && paused.pressed === 'false', paused);
-check('… and its accessible name says the state and what pressing does', pausedByName === 1, paused.name);
+check(
+  'a paused story\'s button reads "Live"',
+  paused.text === 'Live' && paused.description === 'Preview is paused.',
+  paused,
+);
+check('… and its accessible name matches the visible action', pausedByName === 1, paused.name);
 
 // Live: reloads without freeze; the animation runs.
 await toggle.click();
@@ -166,15 +170,13 @@ check('… and without embed, so its play function runs', live && !live.url.incl
 check('… and its animation runs', live?.state.playStates.includes('running'), live?.state);
 const liveToggle = await toggleState();
 check(
-  'a live story\'s button reads "Live", with a different icon',
-  liveToggle.text === 'Live' && liveToggle.pressed === 'true' && liveToggle.icon !== paused.icon,
+  'a live story\'s button reads "Pause", with a different icon',
+  liveToggle.text === 'Pause' &&
+    liveToggle.description === 'Preview is live and interactive.' &&
+    liveToggle.icon !== paused.icon,
   liveToggle,
 );
-check(
-  '… named "Live: … Press to pause"',
-  liveToggle.name === 'Live: interactive and hot-reloads. Press to pause',
-  liveToggle.name,
-);
+check('… and its accessible name is "Pause"', liveToggle.name === 'Pause', liveToggle.name);
 check('… and the button keeps its width', Math.abs(liveToggle.width - paused.width) < 1, {
   paused: paused.width,
   live: liveToggle.width,

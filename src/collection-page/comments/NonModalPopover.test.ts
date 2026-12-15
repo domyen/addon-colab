@@ -31,7 +31,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function render(onClose = vi.fn()) {
+function render(onClose = vi.fn(), clip?: Element) {
   act(() =>
     root.render(
       createElement(
@@ -39,7 +39,7 @@ function render(onClose = vi.fn()) {
         null,
         createElement(
           NonModalPopover,
-          { anchor, ariaLabel: 'New thread', onClose },
+          { anchor, ariaLabel: 'New thread', onClose, clip },
           createElement('textarea', { 'data-composer': '' }),
         ),
       ),
@@ -54,6 +54,31 @@ const pointerDown = (target: Element) =>
   });
 
 describe('NonModalPopover', () => {
+  it('keeps the composer visible while any part of a zoomed pin intersects the canvas', () => {
+    host.getBoundingClientRect = () => new DOMRect(300, 40, 1300, 1060);
+    let pin = new DOMRect(1585, 439, 50, 50);
+    anchor.getBoundingClientRect = () => pin;
+    render(vi.fn(), host);
+    const dialog = document.querySelector('[data-colab-popover]')!;
+    expect(dialog.hasAttribute('data-hidden')).toBe(false);
+    for (const [x, y, hidden] of [
+      [1600, 439, true],
+      [1599, 439, false],
+      [250, 439, true],
+      [251, 439, false],
+      [800, 1100, true],
+      [800, 1099, false],
+      [800, -10, true],
+      [800, -9, false],
+    ] as const) {
+      pin = new DOMRect(x, y, 50, 50);
+      act(() => {
+        document.dispatchEvent(new Event('scroll'));
+      });
+      expect(dialog.hasAttribute('data-hidden')).toBe(hidden);
+    }
+  });
+
   it('renders in a portal on the body, as a non-modal dialog', () => {
     render();
     const dialog = document.querySelector('[data-colab-popover]')!;
