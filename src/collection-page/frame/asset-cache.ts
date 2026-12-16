@@ -2,7 +2,7 @@
 // released on retirement. Never keep a document, object URL or bearer credential here.
 export class AssetCache {
   private entries = new Map<string, Blob>();
-  private pending = new Map<string, Promise<Blob>>();
+  private pending = new Map<string, { job: Promise<Blob>; controller: AbortController; readers: number }>();
   private size = 0;
   constructor(readonly limit: number) {}
   get bytes() {
@@ -11,25 +11,39 @@ export class AssetCache {
   remove(key: string) {
     this.size -= this.entries.get(key)?.size ?? 0;
     this.entries.delete(key);
+    this.pending.get(key)?.controller.abort();
     this.pending.delete(key);
   }
   clear() {
+    for (const request of this.pending.values()) request.controller.abort();
     this.pending.clear();
     this.entries.clear();
     this.size = 0;
   }
-  read(key: string, fetcher: () => Promise<Blob>) {
+  read(key: string, fetcher: (signal: AbortSignal) => Promise<Blob>, signal?: AbortSignal) {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     const existing = this.entries.get(key);
     if (existing) {
       this.entries.delete(key);
       this.entries.set(key, existing);
       return Promise.resolve(existing);
     }
-    const current = this.pending.get(key);
-    if (current) return current;
-    const job = fetcher()
+    const request = this.pending.get(key) ?? this.start(key, fetcher);
+    request.readers++;
+    if (!signal) return request.job;
+    // A second canvas can share an in-flight image. Stop the fetch only
+    // when the final owner leaves, before a new reader can join it.
+    const leave = () => {
+      if (--request.readers === 0 && this.pending.get(key) === request) this.remove(key);
+    };
+    signal.addEventListener('abort', leave, { once: true });
+    return request.job.finally(() => signal.removeEventListener('abort', leave));
+  }
+  private start(key: string, fetcher: (signal: AbortSignal) => Promise<Blob>) {
+    const controller = new AbortController();
+    const job = fetcher(controller.signal)
       .then((value) => {
-        if (this.pending.get(key) !== job) throw Error('superseded');
+        if (this.pending.get(key)?.job !== job) throw Error('superseded');
         if (value.size <= this.limit) {
           while (this.size + value.size > this.limit) this.remove(this.entries.keys().next().value!);
           this.entries.set(key, value);
@@ -38,10 +52,11 @@ export class AssetCache {
         return value;
       })
       .finally(() => {
-        if (this.pending.get(key) === job) this.pending.delete(key);
+        if (this.pending.get(key)?.job === job) this.pending.delete(key);
       });
-    this.pending.set(key, job);
-    return job;
+    const request = { job, controller, readers: 0 };
+    this.pending.set(key, request);
+    return request;
   }
 }
 

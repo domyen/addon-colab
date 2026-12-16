@@ -193,20 +193,28 @@ export function StoryFrame({
   /** Bumped to reload the iframe (Retry). */
   const [boot, setBoot] = useState(0);
   const [live, setLive] = useState(liveProp);
+  const src = storyFrameUrl(storyId, { live, base: document.baseURI, viewport, globals });
+
+  const [acceptUpdate] = useState(createFrozenUpdateGate);
+  const [refresh, setRefresh] = useState<{
+    serial: number;
+    previous?: { key: string; src: string; size: string; height: number; playbackTarget?: string };
+  }>({ serial: 0 });
+  const key = src + '#' + boot + ':' + refresh.serial;
   // Capture scroll before changing playback. A frozen document cannot resume
   // its timers, so switching playback replaces only this frame's document.
-  const scroll = useRef<{ storyId: string; restore: ReturnType<typeof rememberPlaybackScroll> } | null>(null);
+  const scroll = useRef<{ size: string; restore: ReturnType<typeof rememberPlaybackScroll> } | null>(null);
   const playback = useCallback(
     (next: boolean) => {
       if (next === live) return;
       const doc = iframeElement?.contentDocument;
-      scroll.current =
-        doc && new URL(doc.URL).searchParams.get('id') === storyId
-          ? { storyId, restore: rememberPlaybackScroll(doc) }
-          : null;
+      // A rapid reversal can still be showing the last ready owner over a
+      // blank or partly rendered replacement. Keep that owner's snapshot.
+      if (load.key === key && load.status.kind === 'ready' && doc?.URL === src)
+        scroll.current = { size, restore: rememberPlaybackScroll(doc) };
       setLive(next);
     },
-    [live, iframeElement, storyId],
+    [live, iframeElement, load, key, src, size],
   );
   const previousProp = useRef(liveProp);
   useLayoutEffect(() => {
@@ -216,14 +224,6 @@ export function StoryFrame({
   const onMeasureRef = useRef(onMeasure);
   onMeasureRef.current = onMeasure;
 
-  const src = storyFrameUrl(storyId, { live, base: document.baseURI, viewport, globals });
-
-  const [acceptUpdate] = useState(createFrozenUpdateGate);
-  const [refresh, setRefresh] = useState<{
-    serial: number;
-    previous?: { key: string; src: string; size: string; height: number; playbackTarget?: string };
-  }>({ serial: 0 });
-  const key = src + '#' + boot + ':' + refresh.serial;
   // Only a requested paused tour destination may boot ahead of the camera.
   // The manager aborts this lease on cancellation, departure or timeout.
   const [prefetch, setPrefetch] = useState(false);
@@ -324,28 +324,68 @@ export function StoryFrame({
         touring ||
         keep ||
         retainedPause;
+  // Keep the actual last painted iframe through a viewport replacement and
+  // its retries. HMR has its own same-size cover, and a signed image wins
+  // over either an old viewport or a document that has already left the DOM.
+  const lastReady = useRef<{
+    key: string;
+    src: string;
+    storyId: string;
+    width: number;
+    height: number;
+    live: boolean;
+    globals?: string;
+  }>();
+  const last = lastReady.current;
+  // A → B → A before B paints. Reuse only the connected, matching
+  // document still serving as the resize cover, never a detached ready flag.
+  const returning =
+    near && !hold && !slot && !parkOverview && load.key !== key && last?.key === key && last.width === width
+      ? rootRef.current?.querySelector<HTMLIFrameElement>('iframe[data-story-frame-retained]')
+      : null;
+  const resume =
+    returning?.contentDocument?.URL === src && readPreviewStatus(returning.contentDocument).kind === 'ready';
   const failed = load.key === key && (load.status.kind === 'error' || load.status.kind === 'missing');
   const status: FrameStatus = !near
     ? { kind: 'idle' }
-    : load.key === key && (!hold || load.status.kind === 'ready')
-      ? load.status
-      : { kind: hold ? 'idle' : 'queued' };
+    : resume
+      ? { kind: 'ready' }
+      : load.key === key && (!hold || load.status.kind === 'ready')
+        ? load.status
+        : { kind: hold ? 'idle' : 'queued' };
   const mounted = near && hasIframe(status);
+  const [attempt, setAttempt] = useState(0);
+  useLayoutEffect(() => {
+    if (!resume || !returning) return;
+    returning.inert = !!inspecting;
+    setLoad({ key, status: { kind: 'ready' } });
+  }, [resume, returning, inspecting, key]);
   useEffect(() => {
     if (!near) {
       // A jump back must not let the evicted iframe's ready status release its new queue slot.
       setLoad((current) => (current.key ? { key: '', status: { kind: 'idle' } } : current));
       return;
     }
-    if (hold) return;
+    if (hold || (lastReady.current?.key === key && rootRef.current?.querySelector('iframe[data-story-frame-iframe]')))
+      return;
     setLoad({ key, status: { kind: 'queued' } });
-    const handle = queue.enqueue(() => setLoad({ key, status: { kind: 'loading' } }));
+    const handle = queue.enqueue(
+      () => setLoad({ key, status: { kind: 'loading' } }),
+      () => {
+        // Yield only an uncommitted passive navigation. React unmounts it
+        // before the effect cleanup releases the slot and retries this row.
+        const frame = rootRef.current?.querySelector<HTMLIFrameElement>('iframe[data-story-frame-iframe]');
+        if (frame?.contentDocument?.URL !== 'about:blank') return;
+        setLoad({ key, status: { kind: 'queued' } });
+        setAttempt((n) => n + 1);
+      },
+    );
     handleRef.current = handle;
     return () => {
       handle.release();
       handleRef.current = null;
     };
-  }, [near, hold, queue, key]);
+  }, [near, hold, queue, key, attempt]);
   // Refresh a reviewed story ahead of passive replacements. A second
   // edit can arrive with an entire overview still waiting for its turn.
   const reviewing = !!refresh.previous && requireReal;
@@ -353,8 +393,9 @@ export function StoryFrame({
     if (!near || hold) return;
     handleRef.current?.prioritize(
       focused ? 'focus' : slot || touring || reviewing ? 'adjacent' : photo?.zoomTarget ? 'zoom' : 'visible',
+      live,
     );
-  }, [focused, touring, reviewing, slot, near, hold, key, queue, photo?.zoomTarget]);
+  }, [focused, touring, reviewing, slot, near, hold, key, queue, photo?.zoomTarget, live, attempt]);
 
   useEffect(() => {
     if (status.kind === 'ready' || status.kind === 'missing' || status.kind === 'error') handleRef.current?.release();
@@ -566,7 +607,7 @@ export function StoryFrame({
   const reloadLive = () => {
     const doc = iframeElement?.contentDocument;
     if (!live || !unconfirmed || !doc || doc.URL !== src) return;
-    scroll.current = { storyId, restore: rememberPlaybackScroll(doc) };
+    scroll.current = { size, restore: rememberPlaybackScroll(doc) };
     retry();
   };
 
@@ -587,19 +628,6 @@ export function StoryFrame({
     iframeElement.addEventListener(FROZEN_UPDATE, update);
     return () => iframeElement.removeEventListener(FROZEN_UPDATE, update);
   }, [mounted, live, iframeElement, ready, key, src, size, bodyHeight, itemId, acceptUpdate]);
-  // Keep the actual last painted iframe through a viewport replacement and
-  // its retries. HMR has its own same-size cover, and a signed image wins
-  // over either an old viewport or a document that has already left the DOM.
-  const lastReady = useRef<{
-    key: string;
-    src: string;
-    storyId: string;
-    width: number;
-    height: number;
-    live: boolean;
-    globals?: string;
-  }>();
-  const last = lastReady.current;
   const resizing =
     near &&
     !ready &&
@@ -661,12 +689,12 @@ export function StoryFrame({
   const exactHeight = height ?? measured ?? signedGeometry?.height;
   const placeholder = !!itemId && !live && !ready && !failed && !outgoingFrame && !layer && exactHeight === bodyHeight;
   useLayoutEffect(() => {
-    if (!near || failed || scroll.current?.storyId !== storyId) scroll.current = null;
+    if (!near || failed || scroll.current?.size !== size) scroll.current = null;
     if (ready && scroll.current && iframeElement?.contentDocument && iframeElement.src === src) {
       scroll.current.restore(iframeElement.contentDocument);
       scroll.current = null;
     }
-  }, [storyId, near, failed, ready, iframeElement, src]);
+  }, [size, near, failed, ready, iframeElement, src]);
   useLayoutEffect(() => {
     if (!iframeElement || (!inspecting && !retiring?.playbackTarget)) return;
     iframeElement.inert = true;
@@ -698,7 +726,7 @@ export function StoryFrame({
         fullTitle={titles.full}
         href={storyManagerUrl(storyId, document.baseURI)}
         width={resizing?.width ?? width}
-        bodyHeight={resizing?.height ?? bodyHeight}
+        bodyHeight={resizing?.height ?? height ?? cover?.photo.row.height ?? bodyHeight}
         retaining={!!resizing}
         note={note}
         live={live}

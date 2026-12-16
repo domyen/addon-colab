@@ -198,11 +198,27 @@ export function useOverview() {
     const changed = () => {
       if (requested !== mediaKey()) flushSync(refresh);
     };
+    // Moving displays need not resize the canvas. Some embedded browsers
+    // also change devicePixelRatio silently, without a media query event.
+    let ratio = devicePixelRatio;
+    let resolution = matchMedia(`(resolution: ${ratio}dppx)`);
+    const checkRatio = () => {
+      if (ratio === devicePixelRatio) return;
+      ratio = devicePixelRatio;
+      resolution.removeEventListener('change', checkRatio);
+      resolution = matchMedia(`(resolution: ${ratio}dppx)`);
+      resolution.addEventListener('change', checkRatio);
+      changed();
+    };
+    resolution.addEventListener('change', checkRatio);
+    const timer = window.setInterval(checkRatio, 250);
     window.addEventListener('resize', changed);
     media.addEventListener('change', changed);
     scheme.addEventListener('change', changed);
     return () => {
       alive = false;
+      window.clearInterval(timer);
+      resolution.removeEventListener('change', checkRatio);
       window.removeEventListener('resize', changed);
       media.removeEventListener('change', changed);
       scheme.removeEventListener('change', changed);
@@ -309,21 +325,25 @@ async function decode(
   const image = new Image();
   try {
     const fetchImage = () =>
-      cache.read(level.key, async () => {
-        const res = await fetch(path, {
-          method: 'POST',
-          headers: headers(level.key),
-          mode: 'same-origin',
-          credentials: 'omit',
-          cache: 'no-store',
-          redirect: 'error',
-          signal: lead ? AbortSignal.any([signal, AbortSignal.timeout(1000)]) : AbortSignal.timeout(8500),
-        });
-        if (!res.ok || res.headers.get('Content-Type') !== 'image/png') throw Error();
-        const blob = await res.blob();
-        if (lead && blob.size > 128 * 1024) throw Error('over preview byte limit');
-        return blob;
-      });
+      cache.read(
+        level.key,
+        async (owners) => {
+          const res = await fetch(path, {
+            method: 'POST',
+            headers: headers(level.key),
+            mode: 'same-origin',
+            credentials: 'omit',
+            cache: 'no-store',
+            redirect: 'error',
+            signal: AbortSignal.any([owners, AbortSignal.timeout(lead ? 1000 : 8500)]),
+          });
+          if (!res.ok || res.headers.get('Content-Type') !== 'image/png') throw Error();
+          const blob = await res.blob();
+          if (lead && blob.size > 128 * 1024) throw Error('over preview byte limit');
+          return blob;
+        },
+        signal,
+      );
     const blob = await (lead ? fetchImage() : requests.run(signal, fetchImage));
     if (signal.aborted) throw Error();
     const load = async () => {
@@ -872,17 +892,30 @@ export function usePhoto(
 // separate from the new row: no signature, hit target or comment identity
 // transfers. Released strips and the base share the existing pixel budget.
 export function useProfileCover(photo: Photo | undefined, identity: string, eligible: boolean) {
-  const [held, set] = useState<{ photo: Photo; identity: string; dpr: number }>();
+  type Presentation = { photo: Photo; identity: string; dpr: number };
+  const [held, set] = useState<Presentation>();
+  const painted = React.useRef<Presentation>();
+  // An unrelated render may run between a silent DPR change and its
+  // notification. Reuse the same mounted layer as an inert cover now.
+  const prior = painted.current;
+  const early =
+    !held && !photo && eligible && prior?.identity === identity && index?.rows.includes(prior.photo.row) && !unchanged()
+      ? prior
+      : undefined;
   useLayoutEffect(() => {
-    if (!photo || !eligible || held) return;
+    painted.current = undefined;
+    if (early && decoded.acquire(early.photo.cacheKey)) set(early);
+    if (!photo || !eligible || held || !index) return;
+    const current = { photo, identity, dpr: index.dpr };
+    painted.current = current;
     const hold = () => {
-      if (index?.rows.includes(photo.row) && decoded.acquire(photo.cacheKey)) set({ photo, identity, dpr: index.dpr });
+      if (index?.rows.includes(photo.row) && decoded.acquire(photo.cacheKey)) set(current);
     };
     beforeChange.add(hold);
     return () => {
       beforeChange.delete(hold);
     };
-  }, [photo, eligible, identity, held]);
+  }, [photo, eligible, identity, held, early]);
   useLayoutEffect(() => {
     if (!held) return;
     const clear = () => set(undefined);
@@ -905,6 +938,7 @@ export function useProfileCover(photo: Photo | undefined, identity: string, elig
   useLayoutEffect(() => {
     if (held && !current) set(undefined);
   }, [held, current]);
+  if (early) return { ...early, done: () => {} };
   return current && { ...current, done: () => set((value) => (value === current ? undefined : value)) };
 }
 type SharpStrip = { strip: NativeStrip; url: string };

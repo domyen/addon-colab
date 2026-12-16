@@ -53,3 +53,28 @@ it('bounds regional leases even for tiny frames and rejects oversized documents'
   for (let i = 0; i < 14; i++) rememberPaused(canvas, vi.fn(), 1, true);
   expect(oldest.mock.calls).toEqual([[true], [false]]);
 });
+
+it('bounds oversized returns independently per canvas and shares the regional limit across canvases', () => {
+  const unit = 1024 * 1024;
+  const ownerDocument = {};
+  let ordinary = 0,
+    detail = 0;
+  const denied = vi.fn();
+  const retire = Array.from({ length: 8 }, () => {
+    const canvas = { ownerDocument } as Element;
+    rememberPaused(canvas, denied, 24 * unit + 1);
+    rememberPaused(canvas, denied, 96 * unit + 1, true);
+    const release = rememberPaused(canvas, (held) => (ordinary += held ? 1 : -1), 24 * unit);
+    const drop = rememberPaused(canvas, (held) => (detail += held ? 1 : -1), 48 * unit, true);
+    return () => {
+      release?.();
+      drop?.();
+    };
+  });
+  expect(denied).not.toHaveBeenCalled();
+  // These are retention leases. Ordinary leases alone do not bound a document.
+  expect(ordinary).toBe(8);
+  expect(detail).toBe(2);
+  for (const dispose of retire) dispose();
+  expect([ordinary, detail]).toEqual([0, 0]);
+});
