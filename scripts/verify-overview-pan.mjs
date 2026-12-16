@@ -2,6 +2,8 @@
 // Opt-in acceptance check against a disposable 19-frame, single-row collection.
 // CHROME=<Chromium executable> node scripts/verify-overview-pan.mjs <loopback port> <collection id>
 // Requires a matching light, 2x overview provider with native 26% levels, including a 768px frame.
+// PAN_VERIFY_BURST=1 primes every body before a fast uninterrupted reversal.
+// Set PAN_VERIFY_HEADED=1 when the approved browser identity requires it.
 // Observations are browser rAF samples, not physical input or display latency.
 import assert from 'node:assert/strict';
 import process from 'node:process';
@@ -12,13 +14,15 @@ const [, , port, id] = process.argv;
 assert.ok(/^\d+$/.test(port) && +port >= 1024 && +port <= 65535 && id && /^[\w-]+$/.test(id));
 const origin = 'http://127.0.0.1:' + port;
 const zoom = 0.26;
+const burst = process.env.PAN_VERIFY_BURST === '1';
 const browser = await chromium.launch({
   executablePath: process.env.CHROME,
+  headless: process.env.PAN_VERIFY_HEADED !== '1',
   args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
 });
 try {
   const page = await browser.newPage({
-    viewport: { width: 2100, height: 1280 },
+    viewport: burst ? { width: 1680, height: 1030 } : { width: 2100, height: 1280 },
     deviceScaleFactor: 2,
     colorScheme: 'light',
     reducedMotion: 'no-preference',
@@ -125,12 +129,18 @@ try {
             return;
           }
           const box = body.getBoundingClientRect();
+          const s = stats[i];
           if (
             Math.min(box.right, clip.right) - Math.max(box.left, clip.left) < 2 ||
             Math.min(box.bottom, clip.bottom) - Math.max(box.top, clip.top) < 2
-          )
+          ) {
+            if (s.previous) s.away = true;
             return;
-          const s = stats[i];
+          }
+          if (s.away) {
+            s.reentries = (s.reentries ?? 0) + 1;
+            s.away = false;
+          }
           s.visits++;
           const eligible = rows.find(
             (row) =>
@@ -198,7 +208,7 @@ try {
             s.firstSharpMs ??= now;
           } else {
             s.soft++;
-            if (s.sharp) s.warmSoft++;
+            if (s.sharp || s.real) s.warmSoft++;
             s.minimum = Math.min(s.minimum ?? Infinity, photo);
           }
         });
@@ -217,6 +227,15 @@ try {
         stop() {
           cancelAnimationFrame(frame);
           return { samples, invalid, reason, firstSampleMs, stats };
+        },
+        ready() {
+          const clip = root.getBoundingClientRect();
+          return items.every((tile, i) => {
+            const rect = tile.querySelector('[data-status]').getBoundingClientRect();
+            return (
+              Math.min(rect.right, clip.right) - Math.max(rect.left, clip.left) < 2 || stats[i].sharp || stats[i].real
+            );
+          });
         },
         capture() {
           return stats.map((s) => ({ ...s }));
@@ -262,32 +281,72 @@ try {
       .map((l) => [l.cols, l.rows]);
   assert.ok(initial.left >= 0 && initial.left < 100 && initial.right > 0);
   const endpoints = [];
-  for (const side of ['right', 'left']) {
-    for (let attempt = 0; attempt < 6; attempt++) {
-      const e = await edges();
-      if (side === 'right' ? e.right <= 0 : e.left >= 0 && e.left <= initial.left + 40) break;
-      const dx = side === 'right' ? e.right + (attempt ? 96 : 200) : e.left - initial.left;
-      const steps = Math.ceil(Math.abs(dx) / 96);
+  if (burst) {
+    const span = Math.round(initial.right + 70);
+    const wheel = (deltaX) =>
+      cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseWheel',
+        x: b.x + b.width * 0.5,
+        y: b.y + b.height * 0.25,
+        deltaX,
+        deltaY: 0,
+      });
+    const sweep = async (direction, prime) => {
+      const steps = Math.ceil(span / (prime ? b.width * 0.75 : 380));
       for (let i = 0; i < steps; i++) {
-        const t = performance.now();
-        await cdp.send('Input.dispatchMouseEvent', {
-          type: 'mouseWheel',
-          x: b.x + (attempt ? 24 : b.width * 0.55),
-          y: b.y + (attempt ? 16 : b.height * 0.22),
-          deltaX: dx / steps,
-          deltaY: 0,
-        });
-        await delay(Math.max(0, 12 - (performance.now() - t)));
+        await wheel(direction * (Math.round(((i + 1) * span) / steps) - Math.round((i * span) / steps)));
+        if (!prime) await delay(13);
+        else {
+          await delay(250);
+          const start = performance.now();
+          while (!(await probe.evaluate((p) => p.ready())) && performance.now() - start < 10000) await delay(100);
+        }
       }
-      await delay(70);
-    }
-    const e = await edges();
-    endpoints.push(e);
+    };
+    await sweep(1, true);
     assert.ok(
-      side === 'right' ? e.right <= 2 && e.right > -b.width : e.left >= 0 && e.left <= initial.left + 40,
-      'Missed ' + side + ' endpoint',
+      (await probe.evaluate((p) => p.capture())).every((s) => s.sharp || s.real),
+      'Warm-up missed a body',
     );
-    await delay(side === 'right' ? 1800 : 1200);
+    // Do not insert settle waits or screenshots at the turning points.
+    for (const direction of [-1, 1, -1]) {
+      await sweep(direction, false);
+      endpoints.push(await edges());
+    }
+    await delay(150);
+    assert.ok(endpoints[0].left >= 0 && endpoints[1].right <= 2 && (await edges()).left >= 0, 'Missed burst endpoint');
+    assert.ok(
+      (await probe.evaluate((p) => p.capture())).every((s) => s.reentries),
+      'Missing a warm re-entry',
+    );
+  } else {
+    for (const side of ['right', 'left']) {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const e = await edges();
+        if (side === 'right' ? e.right <= 0 : e.left >= 0 && e.left <= initial.left + 40) break;
+        const dx = side === 'right' ? e.right + (attempt ? 96 : 200) : e.left - initial.left;
+        const steps = Math.ceil(Math.abs(dx) / 96);
+        for (let i = 0; i < steps; i++) {
+          const t = performance.now();
+          await cdp.send('Input.dispatchMouseEvent', {
+            type: 'mouseWheel',
+            x: b.x + (attempt ? 24 : b.width * 0.55),
+            y: b.y + (attempt ? 16 : b.height * 0.22),
+            deltaX: dx / steps,
+            deltaY: 0,
+          });
+          await delay(Math.max(0, 12 - (performance.now() - t)));
+        }
+        await delay(70);
+      }
+      const e = await edges();
+      endpoints.push(e);
+      assert.ok(
+        side === 'right' ? e.right <= 2 && e.right > -b.width : e.left >= 0 && e.left <= initial.left + 40,
+        'Missed ' + side + ' endpoint',
+      );
+      await delay(side === 'right' ? 1800 : 1200);
+    }
   }
   const firstTraverse = await probe.evaluate((p) => p.capture());
   if (process.env.PAN_VERIFY_MIDDLE === '1') {

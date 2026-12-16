@@ -27,6 +27,7 @@ import { openPausedFrame } from './paused-frame';
 import { overviewFrame, PhotoLayer, usePhoto } from './atlas';
 import { TourSlot, LiveOnly, ReturnFrames } from '../keep-alive';
 import { useNearViewport } from './use-near-viewport';
+import { rememberPaused } from './paused-return';
 import { listenToStory } from '../canvas/frame-input';
 import { forwardZoomWheel } from './zoom-wheel';
 
@@ -295,11 +296,26 @@ export function StoryFrame({
   // An incoming canvas is inert under the outgoing paint, but may boot
   // visible stories through the same queue before input ownership changes.
   const incoming = parkOverview && !!rootRef.current?.closest('[data-colab-incoming]');
+  // Reversing a pan must not enqueue the same frozen story again. Keep a
+  // bounded set of measured rows without a compatible image. Closer zooms
+  // also keep the ordinary spatial margin and the existing return allowance.
+  const signedGeometry = itemId || overlay ? overviewFrame(frozenSrc, width) : undefined;
+  const [recent, setRecent] = useState(false);
+  const canRemember = !!itemId && !!signedGeometry && readyForTour && !photo && !slot && !liveOnly;
+  useLayoutEffect(() => {
+    const canvas = rootRef.current?.closest('[data-colab-canvas]');
+    if (!canRemember || !canvas) return;
+    return rememberPaused(canvas, setRecent, width * (height ?? measured ?? signedGeometry.height));
+  }, [canRemember, key, width, height, measured, signedGeometry]);
+  const retainedPause = readyForTour && ((canRemember && recent) || (photo?.needsStory && (classic || parkOverview)));
   const near = liveOnly
     ? (live || activeComment) && load.key === key && load.status.kind === 'ready'
     : slot
       ? !live && slot.itemId === itemId && slot.storyId === storyId
-      : (eligible && (!parkOverview || incoming || readyForTour || live) && (!photo || photo.wake)) || touring || keep;
+      : (eligible && (!parkOverview || incoming || readyForTour || live) && (!photo || photo.wake)) ||
+        touring ||
+        keep ||
+        retainedPause;
   const failed = load.key === key && (load.status.kind === 'error' || load.status.kind === 'missing');
   const status: FrameStatus = !near
     ? { kind: 'idle' }
@@ -544,7 +560,6 @@ export function StoryFrame({
     if (outgoing && !prior) outgoing.done();
   }, [outgoing, prior]);
   const layer = overview ?? prior?.photo;
-  const signedGeometry = itemId || overlay ? overviewFrame(frozenSrc, width) : undefined;
   const renderKey = overlay && signedGeometry?.levels[0]?.key;
   // A declared height, this exact document's last measurement, or compatible signed
   // CSS dimensions can stand in for pixels. Never turn a loose viewport estimate into

@@ -194,6 +194,18 @@ function prepareCover(row: Row, level: Level, signal: AbortSignal) {
   if (typeof requestIdleCallback === 'function') requestIdleCallback(start, { timeout: 250 });
   else window.setTimeout(start, 32);
 }
+// Keep painted projections through a pan. Foreground requests can reclaim
+// idle leases with a compatible cover when the ordinary LRU runs out.
+const idleProjections = new Set<() => void>();
+function reservePixels(bytes: number, optional: boolean) {
+  if (decoded.reserve(bytes, optional)) return true;
+  if (optional) return false;
+  for (const release of idleProjections) {
+    release();
+    if (decoded.reserve(bytes)) return true;
+  }
+  return false;
+}
 async function decode(
   level: Pick<Level, 'key' | 'cols' | 'rows'>,
   signal: AbortSignal,
@@ -201,7 +213,7 @@ async function decode(
   lead = false,
 ) {
   const bytes = level.cols * level.rows * 4;
-  if (!decoded.reserve(bytes, lead)) throw Error();
+  if (!reservePixels(bytes, lead)) throw Error();
   const image = new Image();
   try {
     const fetchImage = () =>
@@ -242,6 +254,7 @@ type View = {
   wake: boolean;
   photo?: Photo;
   zoomTarget?: boolean;
+  needsStory?: boolean;
   band?: boolean;
 };
 // Read no layout on wheel. The next settled visibility pass already has
@@ -253,7 +266,7 @@ function rememberZoom(this: Element, event: Event) {
     zoomPoints.set(this, { x: wheel.clientX, y: wheel.clientY, until: performance.now() + 600 });
   else zoomPoints.delete(this);
 }
-const real = { wake: true };
+const real = { wake: true, needsStory: true };
 const dormant = { wake: false };
 const updates = new Map<(hitsOnly?: boolean) => void, Element>();
 let task = 0;
@@ -265,9 +278,10 @@ let leadTimer: ReturnType<typeof setTimeout> | undefined;
 let leadOwner: Element | undefined;
 let leadJob: { abort: AbortController; root: Element; direction: number } | undefined;
 const failedLead = new WeakSet<Level>();
-function warmLeadingPreview(root: Element) {
+function warmLeadingPreview(root: Element, remaining = 0, slots = 16) {
   if (
     !index?.largeDecodedCache ||
+    !observers.has(root) ||
     !unchanged() ||
     root.closest('[inert], [data-colab-parked]') ||
     root.hasAttribute('data-colab-tour-mode')
@@ -280,7 +294,7 @@ function warmLeadingPreview(root: Element) {
   const dx = before ? camera.e - before.x : 0;
   const direction = Math.abs(dx) > 3 ? -Math.sign(dx) : (before?.direction ?? 0);
   leadPosition.set(root, { x: camera.e, z: camera.a, direction });
-  if (!before || Math.abs(camera.a - before.z) > 0.0001) {
+  if (before && Math.abs(camera.a - before.z) > 0.0001) {
     if (leadJob?.root === root) leadJob.abort.abort();
     return;
   }
@@ -299,7 +313,7 @@ function warmLeadingPreview(root: Element) {
     if (
       failedLead.has(level) ||
       level.zoom * 2 >= camera.a ||
-      level.cols * level.rows * 4 > 1024 * 1024 ||
+      level.cols * level.rows * 4 > Math.min(remaining || Infinity, 1024 * 1024) ||
       entry.row.levels.some((l) => decoded.peek(l.key))
     )
       continue;
@@ -307,8 +321,13 @@ function warmLeadingPreview(root: Element) {
     if (!rect.width || rect.bottom <= viewport.top || rect.top >= viewport.bottom) continue;
     const distance = direction < 0 ? viewport.left - rect.right : rect.left - viewport.right;
     const visible = rect.left < viewport.right && rect.right > viewport.left;
-    if (!visible && (!direction || distance < 0 || distance > ahead)) continue;
-    const weight = visible ? -1 : distance;
+    // Once on entry, use the same single small-image lane to put a bounded
+    // preview behind the row before the first gesture. Visible frames in
+    // range already have a foreground request. Movement takes precedence.
+    if (remaining) {
+      if (direction || (visible && (entry.row.band ?? entry.row.levels[0]!).zoom >= camera.a - 0.00025)) continue;
+    } else if (!visible && (!direction || distance < 0 || distance > ahead)) continue;
+    const weight = visible ? -1 : Math.max(viewport.left - rect.right, rect.left - viewport.right);
     if (!best || weight < best.weight) best = { entry, level, weight };
   }
   if (!best) return;
@@ -325,6 +344,9 @@ function warmLeadingPreview(root: Element) {
     })
     .finally(() => {
       if (leadJob === job) leadJob = undefined;
+      const left = remaining - level.cols * level.rows * 4;
+      if (left > 0 && slots > 1 && !job.abort.signal.aborted && leadEntries.has(entry))
+        warmLeadingPreview(root, left, slots - 1);
     });
 }
 function queueLeadingPreview(root: Element) {
@@ -340,12 +362,16 @@ function queueLeadingPreview(root: Element) {
 function observe(root: Element) {
   let entry = observers.get(root);
   if (!entry) {
+    const startRow = () => {
+      if (index?.largeDecodedCache && !leadPosition.has(root))
+        requestAnimationFrame(() => warmLeadingPreview(root, 6 * 1024 * 1024));
+    };
     const observer = new MutationObserver((records) => {
       // A retained canvas may still display compact covers. Commit decoded
       // hits before the handoff samples it, without starting new work.
       if (records.some((r) => r.attributeName === 'data-colab-incoming') && root.closest('[data-colab-incoming]')) {
         flushSync(() => restoreDecoded(root));
-      }
+      } else if (records.some((r) => r.attributeName === 'data-colab-incoming')) startRow();
       schedule();
     });
     observer.observe(root, {
@@ -361,6 +387,7 @@ function observe(root: Element) {
       });
     entry = { count: 0, observer };
     observers.set(root, entry);
+    startRow();
     root.addEventListener(CANVAS_MOVED_EVENT, moved);
     root.addEventListener('wheel', rememberZoom, { passive: true });
     root.addEventListener('colab-tour-wake', moved, true);
@@ -438,16 +465,22 @@ export function usePhoto(
     let photo: Photo | undefined, loading: AbortController | undefined, key: string | undefined;
     let superseded = false;
     let wantBand = false;
+    let needsStory = false;
+    let zoomTarget = false;
     let badBand = false;
     bandFailure.current = () => {
       badBand = true;
-      set((v) => ({ ...v, band: false, wake: true }));
+      set((v) => ({ ...v, band: false, ...real }));
     };
     const present = (wake: boolean) =>
       set((v) =>
-        v.wake === wake && v.photo === photo && !!v.band === (wantBand && !wake)
+        !!v.needsStory === needsStory &&
+        !!v.zoomTarget === zoomTarget &&
+        v.wake === (wake || needsStory) &&
+        v.photo === photo &&
+        !!v.band === wantBand
           ? v
-          : { wake, photo, band: wantBand && !wake },
+          : { wake: wake || needsStory, needsStory, zoomTarget, photo, band: wantBand },
       );
     const stop = () => {
       loading?.abort();
@@ -473,8 +506,22 @@ export function usePhoto(
         if (url) return { level, cacheKey, url, row };
       }
     };
-    const reuse = (improveCover = false) => {
-      if (photo && !improveCover) return false;
+    const releaseIdle = () => {
+      idleProjections.delete(releaseIdle);
+      if (!photo || intent.current || !el.isConnected) return;
+      // A wheel can put this frame back on screen before the next settle.
+      const b = el.getBoundingClientRect(),
+        v = root.getBoundingClientRect();
+      if (b.left < v.right && b.right > v.left && b.top < v.bottom && b.bottom > v.top) return;
+      if (photo.cacheKey !== photo.level.key) return;
+      const small = compact();
+      // Keep the only usable layer. A refused reservation uses the story fallback.
+      if (!small) return;
+      retire();
+      photo = small;
+      set(needsStory ? { ...real, photo } : { wake: false, photo });
+    };
+    const reuse = () => {
       // A parked canvas may still point to its tiny return thumbnail even
       // though its former full-resolution projection is still decoded.
       // Use the sharper cache hit before waking a story outside atlas range.
@@ -500,12 +547,10 @@ export function usePhoto(
       photo = compact();
       return !!photo;
     };
-    const wakeWithCover = (zoomTarget = false) => {
+    const wakeWithCover = () => {
       stop();
-      if (photo && unchanged() && row.levels.includes(photo.level))
-        set((v) =>
-          v.wake && v.photo === photo && v.zoomTarget === zoomTarget ? v : { wake: true, photo, zoomTarget },
-        );
+      needsStory = true;
+      if (photo && unchanged() && row.levels.includes(photo.level)) present(true);
       else fail();
     };
     const sync = (hitsOnly = false) => {
@@ -514,20 +559,21 @@ export function usePhoto(
         return;
       }
       if (superseded) return;
-      wantBand = false;
+      idleProjections.delete(releaseIdle);
       if (root.closest('[data-colab-parked]')) {
         stop();
-        // The outgoing canvas can still be painting during a route change.
-        // Once hidden, don't pin a large texture against the incoming canvas.
-        if (photo && photo.cacheKey === photo.level.key && !root.closest('[data-colab-handoff]')) {
+        if (root.closest('[data-colab-handoff]')) return;
+        // After the handoff, release large textures but keep needsStory.
+        // A thumbnail must never displace a retained paused document.
+        wantBand = false;
+        if (photo && photo.cacheKey === photo.level.key) {
           const small = compact();
           if (small) {
             decoded.release(photo.cacheKey);
             photo = small;
-            set({ wake: false, photo });
           }
         }
-        if (!root.closest('[data-colab-handoff]')) present(false);
+        present(false);
         return;
       }
       const b = el.getBoundingClientRect(),
@@ -543,21 +589,11 @@ export function usePhoto(
         );
       const wake = intent.current || neighbor;
       if (!inView && !intent.current) {
-        // Keep an already displayed edge inside a small reversal margin.
-        // Never request work or start a document on behalf of that margin.
-        if (
-          photo &&
-          b.right > v.left - v.width / 4 &&
-          b.left < v.right + v.width / 4 &&
-          b.bottom > v.top - v.height / 4 &&
-          b.top < v.bottom + v.height / 4
-        ) {
-          stop();
-          present(false);
-          return;
-        }
-        retire();
-        set(wake ? real : dormant);
+        stop();
+        if (hitsOnly && !photo && reuse()) present(false);
+        if (photo) idleProjections.add(releaseIdle);
+        // Keep the entire presentation (including native strips) mounted.
+        // Neither a new document nor a decode is requested for this frame.
         return;
       }
       // A frozen real document always wins above the highest detail level.
@@ -566,7 +602,21 @@ export function usePhoto(
       // A band is a detail layer, never a new substitute for the whole-level
       // capture path. Keep an approved lower picture while it fills in.
       wantBand = !ordinary && !!row.band && row.band.zoom >= z - 0.00025 && !badBand;
-      const choice = ordinary ?? (wantBand ? row.levels[0] : undefined);
+      needsStory = !ordinary && !wantBand;
+      const point = needsStory && zoomPoints.get(root);
+      zoomTarget =
+        !!point &&
+        !root.hasAttribute('data-colab-tour-mode') &&
+        point.until > performance.now() &&
+        point.x >= b.left &&
+        point.x < b.right &&
+        point.y >= b.top &&
+        point.y < b.bottom;
+      // Beyond the last signed tier the real document still owns detail.
+      // Give it the strongest approved cover while it boots, never treating
+      // that cover as sufficient resolution or delaying the document.
+      if (needsStory && index?.largeDecodedCache && row.band && !badBand) wantBand = true;
+      const choice = ordinary ?? (wantBand || index?.largeDecodedCache ? row.levels[0] : undefined);
       const exact = choice && Math.abs(z - choice.zoom) < 0.00025;
       const level =
         choice &&
@@ -578,20 +628,8 @@ export function usePhoto(
           ? photo.level
           : choice;
       if (!level) {
-        // A return at a closer zoom can still use a previously decoded
-        // smaller projection as a temporary inert cover. Never fetch it.
-        reuse(true);
-        if (hitsOnly && !photo) return;
-        const point = zoomPoints.get(root);
-        wakeWithCover(
-          !!point &&
-            !root.hasAttribute('data-colab-tour-mode') &&
-            point.until > performance.now() &&
-            point.x >= b.left &&
-            point.x < b.right &&
-            point.y >= b.top &&
-            point.y < b.bottom,
-        );
+        reuse();
+        if (!hitsOnly || photo) wakeWithCover();
         return;
       }
 
@@ -600,7 +638,7 @@ export function usePhoto(
         key = level.key;
       }
       if (key === level.key) {
-        if (photo?.cacheKey === key) present(wake);
+        if (photo?.cacheKey === key || reuse()) present(wake);
         return;
       }
       stop();
@@ -617,7 +655,7 @@ export function usePhoto(
       }
       // Prefer a ready tier of this exact signature over an empty box
       // during a cold decode of a different size on another canvas.
-      if (reuse()) present(wake);
+      if (reuse() || needsStory) present(wake);
       if (wake && !photo) {
         stop();
         set(real);
@@ -633,11 +671,12 @@ export function usePhoto(
       const job = (loading = new AbortController());
       // Cold capture is opportunistic. Never hold content behind a busy
       // renderer and never drop the previous level during a detail upgrade.
-      const fallback = !photo
-        ? window.setTimeout(() => {
-            if (!job.signal.aborted) set(real);
-          }, 180)
-        : undefined;
+      const fallback =
+        !photo && !needsStory
+          ? window.setTimeout(() => {
+              if (!job.signal.aborted && !photo) set(real);
+            }, 180)
+          : undefined;
       void decode(level, job.signal, level === row.levels[row.levels.length - 1])
         .then(() => {
           // The camera may have moved while the browser was decoding.
@@ -656,10 +695,7 @@ export function usePhoto(
         .finally(() => window.clearTimeout(fallback));
     };
     enter.current = () => {
-      if (!photo && unchanged() && !root.closest('[data-colab-parked]')) {
-        if (row.band) sync(true);
-        else if (reuse()) set({ wake: intent.current, photo });
-      }
+      if (unchanged() && !root.closest('[data-colab-parked]')) sync(true);
     };
     const release = observe(root);
     updates.set(sync, root);
@@ -691,6 +727,7 @@ export function usePhoto(
       enter.current = undefined;
       bandFailure.current = undefined;
       lifetime.abort();
+      idleProjections.delete(releaseIdle);
       updates.delete(sync);
       leadEntries.delete(leadEntry);
       revisions.delete(expired);
@@ -702,6 +739,7 @@ export function usePhoto(
   return row
     ? {
         wake: active || view.wake,
+        needsStory: view.needsStory,
         zoomTarget: view.photo?.row === row && view.zoomTarget,
         height: row.height,
         previous: unchanged() && view.previous?.photo.row === row ? view.previous : undefined,
@@ -743,21 +781,17 @@ function SharpBand({
       const stageRect = stage.getBoundingClientRect(),
         viewport = root.getBoundingClientRect();
       const z = stageRect.width / (stage.offsetWidth || 1);
-      if (
-        !unchanged() ||
-        !z ||
-        z > band.zoom + 0.00025 ||
-        stageRect.right <= viewport.left ||
-        stageRect.left >= viewport.right
-      )
-        return;
+      // An offscreen paused document can retire after its signed strips
+      // have already painted. Reattach those hits immediately on remount.
+      const outside = stageRect.right <= viewport.left || stageRect.left >= viewport.right;
+      if (!unchanged() || !z || (outside && !hitsOnly)) return;
       const top = (viewport.top - stageRect.top) * (factor / z) + band.dy;
       const bottom = (viewport.bottom - stageRect.top) * (factor / z) + band.dy;
       if (Math.abs(top - lastTop) > 1) direction = top >= lastTop ? 1 : -1;
       lastTop = top;
       const { visible, nearby, lead } = stripWindow(band.strips, top, bottom, direction);
       if (visible.length > 5) {
-        onFailure?.();
+        if (!outside) onFailure?.();
         return;
       }
       const order = [...visible, ...nearby];
