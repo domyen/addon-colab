@@ -541,7 +541,7 @@ One queue starts a single new story document at a time. Current interactions and
 
 The configured frame width and height must be the original CSS dimensions of the stable rendered story. A 400 × 40 story rendered as a 100 × 10 image still occupies 400 × 40 canvas units. A fixed viewport height takes precedence. Zoom, capture padding, subpixel offsets and playback scroll never determine the layout height. If the measured size changes, update the provider's dimensions and revision before serving the new render.
 
-To check the packaged addon from this repository, run `pnpm build`, set `CHROME` to an installed Chromium executable and run `node scripts/verify-overview.mjs`. The check creates two disposable collections and edits only its own copy of the example stylesheet.
+To check the packaged addon from this repository, run `pnpm build`, set `CHROME` to an installed Chromium executable and run `node scripts/verify-overview.mjs`. The check creates three disposable collections and edits only its own copy of the example stylesheet.
 
 ## Collection file format
 

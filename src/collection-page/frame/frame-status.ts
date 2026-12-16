@@ -14,7 +14,7 @@ export type FrameStatus =
   | { kind: 'ready' }
   /** The story id is not in this Storybook. */
   | { kind: 'missing' }
-  | { kind: 'error'; message: string; detail: string };
+  | { kind: 'error'; message: string; detail: string; timedOut?: boolean };
 
 /** The parts of the preview document the status is read from. */
 interface PreviewDocumentLike {
@@ -41,4 +41,5 @@ export function readPreviewStatus(doc: PreviewDocumentLike | null | undefined): 
 }
 
 /** Whether the iframe element is mounted for this status. */
-export const hasIframe = (status: FrameStatus) => status.kind !== 'idle' && status.kind !== 'queued';
+export const hasIframe = (status: FrameStatus) =>
+  status.kind !== 'idle' && status.kind !== 'queued' && !(status.kind === 'error' && status.timedOut);

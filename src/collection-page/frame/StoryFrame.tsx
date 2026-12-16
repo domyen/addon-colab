@@ -326,7 +326,7 @@ export function StoryFrame({
     const timer = setTimeout(() => {
       setLoad((current) =>
         current.key === key && current.status.kind === 'loading'
-          ? { key, status: { kind: 'error', message: 'The story took too long to load', detail: '' } }
+          ? { key, status: { kind: 'error', message: 'The story took too long to load', detail: '', timedOut: true } }
           : current,
       );
     }, LOAD_TIMEOUT_MS);
