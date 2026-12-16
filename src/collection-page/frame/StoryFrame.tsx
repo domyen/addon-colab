@@ -34,6 +34,9 @@ import { forwardZoomWheel } from './zoom-wheel';
 const PLACEHOLDER_HEIGHT = 160;
 const LOAD_TIMEOUT_MS = 20_000;
 const MIN_BODY_HEIGHT = 40;
+// Remember only exact, measured-only manifest objects. They disappear on
+// invalidation and retain neither content nor DOM across page eviction.
+const seenMeasurements = new WeakSet<object>();
 
 /** The height a frame's body is drawn at: `height` when given, else the story's measured height. */
 export function storyBodyHeight(height: number | undefined, measured: number | undefined): number {
@@ -283,6 +286,7 @@ export function StoryFrame({
     height ?? measured,
     live || !!selected || requireReal || !!inspecting || touring,
     !protectedOnly && !slot && !hold && !fit && !boot && !(live && load.key === key && load.status.kind === 'ready'),
+    visible,
   );
   const covered = useRef(false);
   covered.current = !!photo?.photo || !!refresh.previous;
@@ -537,7 +541,12 @@ export function StoryFrame({
       setRefresh((current) => (current.previous === previous ? { serial: current.serial } : current));
   }, [previous, retiring]);
   const overview = !ready && !failed && !retiring ? photo?.photo : undefined;
-  const renderKey = overlay && overviewFrame(frozenSrc, width)?.levels[0]?.key;
+  const signature = overlay && overviewFrame(frozenSrc, width);
+  const renderKey = signature?.levels[0]?.key;
+  const measurementOnly = signature?.footprint && signature;
+  useLayoutEffect(() => {
+    if (measurementOnly && visible && ready && !live) seenMeasurements.add(measurementOnly);
+  }, [measurementOnly, visible, ready, live]);
   useLayoutEffect(() => {
     if (!near || failed || scroll.current?.storyId !== storyId) scroll.current = null;
     if (ready && scroll.current && iframeElement?.contentDocument && iframeElement.src === src) {
@@ -556,6 +565,9 @@ export function StoryFrame({
     <div
       ref={rootRef}
       data-colab-in-view={visible ? '' : undefined}
+      data-colab-await-return={
+        measurementOnly && !ready && !failed && seenMeasurements.has(measurementOnly) ? '' : undefined
+      }
       data-colab-paint={ready || overview || retiring ? 'ready' : failed ? 'error' : 'pending'}
       onFocusCapture={() => setKeyboardFocus(true)}
       onBlurCapture={(event) => {

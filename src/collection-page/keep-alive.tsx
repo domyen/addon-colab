@@ -344,6 +344,26 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
         '[data-colab-collection-state]:not([data-colab-collection-state="loading"])',
       );
       if (!shell) return;
+      // An evicted measured-only page has no safe thumbnail. Hold the
+      // outgoing canvas until its previously displayed visible stories
+      // return. Check the actual intersection even before observer delivery.
+      const waiting = shell.querySelectorAll('[data-colab-await-return]');
+      if (waiting.length && waiting.length <= 5 && !shell.querySelector('[data-selected],[data-colab-paint="error"]')) {
+        const viewport = shell.querySelector('[data-colab-canvas]')?.getBoundingClientRect();
+        if (
+          viewport &&
+          [...waiting].some((frame) => {
+            const box = frame.getBoundingClientRect();
+            return (
+              box.right > viewport.left &&
+              box.left < viewport.right &&
+              box.top < viewport.bottom &&
+              box.bottom > viewport.top
+            );
+          })
+        )
+          return;
+      }
       // A single button among dozens of pending items isn't a usable
       // destination. Briefly keep the outgoing view for the first group.
       // A focused target, error, or warm image can be shown immediately.

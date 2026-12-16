@@ -271,9 +271,16 @@ export function usePhoto(
   height: number | undefined,
   active: boolean,
   allow: boolean,
+  visible: boolean,
 ) {
   const [view, set] = useState<View>(dormant);
 
+  // Entering the viewport can reuse decoded pixels immediately. Only
+  // the settled camera may issue a new request or start a decode.
+  const enter = React.useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (visible) enter.current?.();
+  }, [visible]);
   const intent = React.useRef(active);
   intent.current = active;
   useLayoutEffect(() => {
@@ -365,6 +372,19 @@ export function usePhoto(
         );
       const wake = intent.current || neighbor;
       if (!inView && !intent.current) {
+        // Keep an already displayed edge inside a small reversal margin.
+        // Never request work or start a document on behalf of that margin.
+        if (
+          photo &&
+          b.right > v.left - v.width / 4 &&
+          b.left < v.right + v.width / 4 &&
+          b.bottom > v.top - v.height / 4 &&
+          b.top < v.bottom + v.height / 4
+        ) {
+          stop();
+          set({ wake: false, photo });
+          return;
+        }
         retire();
         set(wake ? real : dormant);
         return;
@@ -457,6 +477,10 @@ export function usePhoto(
         })
         .finally(() => window.clearTimeout(fallback));
     };
+    enter.current = () => {
+      if (!photo && unchanged() && !root.closest('[data-colab-parked]') && reuse())
+        set({ wake: intent.current, photo });
+    };
     const release = observe(root);
     updates.add(sync);
     const expired = () => {
@@ -468,6 +492,7 @@ export function usePhoto(
     sync(true);
     schedule();
     return () => {
+      enter.current = undefined;
       lifetime.abort();
       updates.delete(sync);
       revisions.delete(expired);
