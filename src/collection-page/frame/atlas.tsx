@@ -347,7 +347,9 @@ async function decode(
   cached?: { blob: Blob; distance: number },
 ) {
   const bytes = level.cols * level.rows * 4;
-  if (!reservePixels(bytes, lead, cached && Math.max(0, cached.distance) + 50)) throw Error();
+  // Keep the 50px viewport buffer. Farther out, use a smaller margin
+  // between offscreen candidates so a nearer return can decode before entry.
+  if (!reservePixels(bytes, lead, cached && Math.max(50, cached.distance + 8))) throw Error();
   const image = new Image();
   try {
     const fetchImage = () =>
