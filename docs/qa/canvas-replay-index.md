@@ -75,6 +75,34 @@ The c2ff2cd mixed-source trace lost three sources about 28 ms after the dark pha
 2. With inspection still active, click the **Live** button on that item. Only now wait for its matching Live child and actual interactive pixels. Check sibling, scroll, camera, running animation, Escape, text input and Pause. The original c2ff2cd `live-inspect` waits for Live immediately after double-click. Preserve that failure and record the explicit-action rerun separately. Check the script revision before interpreting a timeout.
 3. In a fresh paused state with no inspection, focus the title and press **I**. Expect Live inspection. Press **I** again to exit inspection while Live remains. Separately double-click a paused child, Cancel, confirm frozen inspection is still active, then press title **I** once. This explicit title action must start Live inspection too. On c2ff2cd it exits frozen inspection instead. The subsequent change in c62cb1c targets this branch and needs fresh proof. Record focus, mode and starts at each step. A successful button click cannot clear the keyboard case.
 
+### RET-06-SESSION
+
+Use the [ordered foreground session](../../src/guidance/session.ts) on a disposable guide-enabled build. Prepare synthetic collections `tour-one` and `tour-two` with open pins one and two in the first and three and four in the second. Include a deep pin outside the ordinary frame overview. Begin on the first collection. Use one foreground process for the entire sequence, with `PORT` set to the disposable server.
+
+```sh
+COLAB_GUIDANCE=1 node dist/guide.js "$PORT" tour-session tour-one pin-one,pin-two tour-two pin-three,pin-four
+```
+
+Send each line only after the previous acknowledgement. Turn 4 is a negative control. The confirmed cursor stays on pin two and the sequence number is consumed. Do not issue separate raw cross-collection show commands.
+
+```jsonl
+{"seq":1,"action":"show","pin":"pin-two"}
+{"seq":2,"action":"next","from":"pin-two"}
+{"seq":3,"action":"previous","from":"pin-three"}
+{"seq":4,"action":"show","pin":"pin-four"}
+{"seq":5,"action":"next","from":"pin-two"}
+{"seq":6,"action":"next","from":"pin-three"}
+{"seq":7,"action":"previous","from":"pin-four"}
+{"seq":8,"action":"previous","from":"pin-three"}
+{"seq":9,"action":"end"}
+```
+
+- Require the two consecutive forward moves to show three then four. Each accepted transfer must have a verified source, one active canvas and a visible matching pin and outline. Log preview identity, selection, focal coordinates and camera on each stop. Compare the camera when revisiting the same active stop. Record command acknowledgement separately from actual usable paint.
+- For a single-step skip, start a fresh session with the second list ordered `pin-four,pin-three`. Show two, advance to four, reverse to two and repeat that crossing. For five open stops, create a separate six-pin fixture with three already resolved. Traverse one, two, four, two, four, five, six, five, four. Verify the skipped stop never claims focus.
+- Press Escape and attempt another previous move from four. Require rejection without camera movement or a returning overlay. End the session. Separately exercise native Back and Forward and a direct frame link. Record restored frame, deep-pin visibility and document replacement independently.
+
+The d47a55f and c2ff2cd fixture runs each confirmed 21 moves. Back and Forward after Escape selected the expected frames but left the deep pin offscreen. Keep the full RET-06 case open for history, still-to-child paint, real timing and review persistence. This replay makes no changes to existing threads.
+
 ### KEY-02-EDGE
 
 Run [collection-gestures](../../scripts/check-collection-gestures.mjs) at DPR 1 on the disposable 1440 × 900 fixture. Both checks failed on the separate c2ff2cd fabricated run. Keep the JSON geometry, edge screenshot, cursor states and assertion log. Repeat at zoomed scales and on small controls near the bottom and corner for manual coverage.
