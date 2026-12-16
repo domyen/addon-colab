@@ -127,11 +127,17 @@ export function parkLiveEnabled(o: Pick<Options, 'host' | 'port' | 'configType'>
   return process.env.COLAB_PARK_LIVE === '1' && o.configType === 'DEVELOPMENT' && o.host === '127.0.0.1' && !!o.port;
 }
 
+// Keep Storybook's native preparing surface and status visible. During an owned
+// collection handoff, match its background to the outgoing canvas instead of
+// flashing Storybook's default white. Outside CoLab handoffs the rule is inert.
+const HANDOFF_STYLE =
+  '<style>body.sb-show-preparing-story:has(>[data-colab-handoff])>.sb-preparing-story.sb-wrapper{background-color:var(--colab-handoff-fill,revert-layer)}</style>';
+
 // Paused story frames stop JavaScript animations too, including loops that hold the browser's timer
 // functions from before Storybook's freezer replaced them. Must run before any module, so it goes
 // first in the preview's <head>. See src/paused-timers.ts.
 export const previewHead = (head = '', options?: Options & ColabAddonOptions) =>
-  `${PAUSED_TIMERS_SCRIPT}\n${options && guidanceEnabled(options) ? '<meta name="colab-guidance">' : ''}${options && enabled(options) ? '<meta name="colab-fit">' : ''}${options && parkLiveEnabled(options) ? PARK_LIVE_SCRIPT + '<meta name="colab-park-live">' : ''}${head}`;
+  `${PAUSED_TIMERS_SCRIPT}\n${options && guidanceEnabled(options) ? '<meta name="colab-guidance">' : ''}${options && enabled(options) ? '<meta name="colab-fit">' + HANDOFF_STYLE : ''}${options && parkLiveEnabled(options) ? PARK_LIVE_SCRIPT + '<meta name="colab-park-live">' : ''}${head}`;
 
 export const managerEntries = (entries: string[], options: Options) =>
   guidanceEnabled(options) ? [...entries, fileURLToPath(new URL('./guide-manager.js', import.meta.url))] : entries;

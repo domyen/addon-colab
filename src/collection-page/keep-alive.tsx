@@ -80,6 +80,13 @@ function keepPaint(from: Host, target: string) {
   const state = handoffState();
   state.cover?.stop();
   const { container } = from;
+  const bodyStyle = document.body.style;
+  const fillProperty = '--colab-handoff-fill';
+  const oldFill = bodyStyle.getPropertyValue(fillProperty);
+  const fill = container
+    .querySelector<HTMLElement>('[data-colab-canvas]')
+    ?.style.getPropertyValue('--colab-canvas-fill');
+  if (fill) bodyStyle.setProperty(fillProperty, fill);
   const shield = document.createElement('div');
   shield.setAttribute('aria-hidden', 'true');
   Object.assign(shield.style, { position: 'fixed', inset: '0', zIndex: '2147483647' });
@@ -107,6 +114,10 @@ function keepPaint(from: Host, target: string) {
       clearTimeout(timer);
       clearTimeout(feedback);
       delete container.dataset.colabHandoff;
+      if (fill) {
+        if (oldFill) bodyStyle.setProperty(fillProperty, oldFill);
+        else bodyStyle.removeProperty(fillProperty);
+      }
       container.style.position = '';
       container.style.zIndex = '';
       // A reversal already returned input ownership to this same host.
