@@ -150,11 +150,11 @@ export async function preparePublicImages(frame) {
     await Promise.race([
       Promise.allSettled(lazy.map((img) => img.decode())),
       new Promise((resolve) => {
-        timer = setTimeout(resolve, 1250);
+        timer = globalThis.setTimeout(resolve, 1250);
       }),
     ]);
   } finally {
-    clearTimeout(timer);
+    globalThis.clearTimeout(timer);
     lazy.forEach((img, i) => img.setAttribute('loading', before[i].loading));
   }
   await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
