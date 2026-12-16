@@ -129,6 +129,11 @@ export function installCollectionHandoff(channel: ChannelLike): void {
     // cleanup runs. Lease the old paint at selection time on a cold switch.
     if (current) keepPaint(current, state.nextStory);
   };
+  // A direct entry can already be selected before this channel listener
+  // mounts. Subsequent manager selections (including leaving for docs or a
+  // standalone story) always supersede this initial route.
+  const initial = new URLSearchParams(window.location.search);
+  select({ storyId: initial.get('id') ?? undefined, viewMode: initial.get('viewMode') ?? undefined });
   channel.on(SET_CURRENT_STORY, select);
   document.addEventListener(
     COLLECTION_RETARGET,
@@ -664,16 +669,19 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
 export function parkKeptPage(key: string): void {
   const current = hosts().get(key);
   if (!current || current.container.hasAttribute(PARKED_ATTRIBUTE)) return;
-  hide(current);
   const { nextStory } = handoffState();
+  // Vite can remount this same decorator while a reviewed frame has
+  // already handed its paint to the replacement queue. Lease the outgoing
+  // pixels only, with the same input exclusion and expiry as navigation.
   if (
     nextStory &&
-    nextStory !== collectionStoryId(key) &&
+    (nextStory !== collectionStoryId(key) || current.container.querySelector('[data-colab-retiring]')) &&
     document.querySelector('meta[name="colab-fit"]') &&
     !handoffState().cover &&
     current.container.querySelector('[data-colab-collection-state="ready"]')
   )
     keepPaint(current, nextStory);
+  hide(current);
 }
 
 export function KeptCollectionPage({ pageKey, page }: { pageKey: string; page: React.ReactElement }) {

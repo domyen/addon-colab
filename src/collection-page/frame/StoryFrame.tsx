@@ -22,6 +22,7 @@ import { stableMeasurement } from './frame-size';
 import { type FrameStatus, hasIframe, readPreviewStatus } from './frame-status';
 import { measureNaturalStoryHeight, storyFrameUrl, storyManagerUrl } from './frame-url';
 import { type LoadHandle, type LoadQueue, storyFrameQueue } from './load-queue';
+import { createFrozenUpdateGate, FROZEN_UPDATE } from './frozen-update';
 import { rememberPlaybackScroll } from './playback-scroll';
 import { openPausedFrame } from './paused-frame';
 import { overviewFrame, PhotoLayer, usePhoto, useProfileCover } from './atlas';
@@ -223,6 +224,7 @@ export function StoryFrame({
 
   const src = storyFrameUrl(storyId, { live, base: document.baseURI, viewport, globals });
 
+  const [acceptUpdate] = useState(createFrozenUpdateGate);
   const [refresh, setRefresh] = useState<{
     serial: number;
     previous?: { key: string; src: string; size: string; height: number };
@@ -348,12 +350,15 @@ export function StoryFrame({
       handleRef.current = null;
     };
   }, [near, hold, queue, key]);
+  // Refresh a reviewed story ahead of passive replacements. A second
+  // edit can arrive with an entire overview still waiting for its turn.
+  const reviewing = !!refresh.previous && requireReal;
   useEffect(() => {
     if (!near || hold) return;
     handleRef.current?.prioritize(
-      focused ? 'focus' : slot || touring ? 'adjacent' : photo?.zoomTarget ? 'zoom' : 'visible',
+      focused ? 'focus' : slot || touring || reviewing ? 'adjacent' : photo?.zoomTarget ? 'zoom' : 'visible',
     );
-  }, [focused, touring, slot, near, hold, key, queue, photo?.zoomTarget]);
+  }, [focused, touring, reviewing, slot, near, hold, key, queue, photo?.zoomTarget]);
 
   useEffect(() => {
     if (status.kind === 'ready' || status.kind === 'missing' || status.kind === 'error') handleRef.current?.release();
@@ -543,19 +548,28 @@ export function StoryFrame({
   useLayoutEffect(() => {
     if (!mounted || live || !iframeElement || !iframeElement.closest('[data-colab-canvas]')) return;
     const update = (event: Event) => {
-      if (!iframeElement.hasAttribute('data-story-frame-iframe')) return;
-      event.preventDefault();
+      if (!iframeElement.hasAttribute('data-story-frame-iframe') || iframeElement.src !== src) return;
+      if (!acceptUpdate(event, itemId, src)) return;
       setRefresh((current) => ({
         serial: current.serial + 1,
         previous: ready ? { key, src, size, height: bodyHeight } : current.previous,
       }));
     };
-    iframeElement.addEventListener('colab-frozen-update', update);
-    return () => iframeElement.removeEventListener('colab-frozen-update', update);
-  }, [mounted, live, iframeElement, ready, key, src, size, bodyHeight]);
+    iframeElement.addEventListener(FROZEN_UPDATE, update);
+    return () => iframeElement.removeEventListener(FROZEN_UPDATE, update);
+  }, [mounted, live, iframeElement, ready, key, src, size, bodyHeight, itemId, acceptUpdate]);
   const previous = refresh.previous;
+  // A parked host can temporarily be the inert handoff surface during
+  // decorator teardown. Keep only its existing visible cover, never a boot.
+  const handingOff =
+    parkOverview && visible && !liveOnly && !slot && !!rootRef.current?.closest('[data-colab-handoff]');
   const retiring =
-    near && !failed && !ready && previous?.src === src && previous.size === size && previous.height === bodyHeight
+    (near || handingOff) &&
+    !failed &&
+    !ready &&
+    previous?.src === src &&
+    previous.size === size &&
+    previous.height === bodyHeight
       ? previous
       : undefined;
   useLayoutEffect(() => {

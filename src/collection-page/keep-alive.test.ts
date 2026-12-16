@@ -243,6 +243,31 @@ describe('keep-alive', () => {
     });
   });
 
+  it('leases a retiring frame across an in-place edit but releases it on a non-collection selection', async () => {
+    await withHandoff(async (source) => {
+      select('a');
+      await show('a');
+      const shell = shown()!;
+      shell.dataset.colabCollectionState = 'ready';
+      const outgoing = document.createElement('iframe');
+      outgoing.dataset.colabRetiring = '';
+      shell.append(outgoing);
+      await park('a');
+      expect(source.style.visibility).not.toBe('hidden');
+      expect(source.hasAttribute('inert')).toBe(true);
+      expect(source.hasAttribute('data-colab-handoff')).toBe(true);
+      await show('a');
+      expect(kept()).toBe(source);
+      expect(source.hasAttribute('inert')).toBe(false);
+      expect(source.hasAttribute('data-colab-handoff')).toBe(false);
+      await park('a');
+      channel.emit(SET_CURRENT_STORY, { storyId: 'outside', viewMode: 'story' });
+      expect(source.style.visibility).toBe('hidden');
+      expect(source.hasAttribute('data-colab-handoff')).toBe(false);
+      outgoing.remove();
+    });
+  });
+
   it('waits for the interrupted mount only, without admitting a late destination', async () => {
     await withHandoff(async (source) => {
       const storyId = 'colab-collection-b--collection';
