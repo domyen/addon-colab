@@ -98,6 +98,55 @@ describe('keep-alive', () => {
     expect(shown()).toBe(first);
   });
 
+  it.each([
+    { frames: 4, height: 150, kept: ['a', 'b', 'c'] },
+    { frames: 5, height: 150, kept: ['b', 'c'] },
+    { frames: 1, height: 13000, kept: ['c'] },
+    { frames: 1, height: 0, kept: [] },
+  ])(
+    'shares older measured pauses across five destinations ($frames × $height)',
+    async ({ frames, height, kept: keys }) => {
+      const meta = document.createElement('meta');
+      meta.name = 'colab-fit';
+      document.head.appendChild(meta);
+      try {
+        const originals = new Map<string, HTMLElement>();
+        for (const key of ['a', 'b', 'c', 'd', 'e']) {
+          await show(key);
+          const root = kept()!;
+          originals.set(key, root);
+          for (let i = 0; i < frames; i++) {
+            const item = document.createElement('div');
+            item.dataset.colabItem = key + i;
+            item.dataset.colabPausedReturn = '';
+            const story = document.createElement('div');
+            story.dataset.storyFrameStatus = 'ready';
+            const frame = document.createElement('iframe');
+            frame.dataset.storyFrameIframe = '';
+            Object.defineProperties(frame, { clientWidth: { value: 1000 }, clientHeight: { value: height } });
+            story.append(frame);
+            item.append(story);
+            root.append(item);
+          }
+        }
+        const older = [...originals].filter(([id, el]) => id < 'd' && el.isConnected);
+        expect(older.map(([key]) => key)).toEqual(keys);
+        for (const [key, el] of older) {
+          expect(el.hasAttribute('inert')).toBe(true);
+          expect(isCollectionParked(key)).toBe(true);
+        }
+        const first = originals.get('a')!;
+        const iframe = first.querySelector('iframe');
+        await show('a');
+        expect(kept() === first).toBe(keys.includes('a'));
+        if (keys.includes('a')) expect(kept()!.querySelector('iframe')).toBe(iframe);
+      } finally {
+        meta.remove();
+        await show('clean');
+      }
+    },
+  );
+
   it('tells the page when it is shown again, but not when another page replaces it', async () => {
     // Opening a new page must not deliver a resume event.
     await show('b');

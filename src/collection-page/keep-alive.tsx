@@ -310,8 +310,8 @@ interface Slot {
 }
 export const TourSlot = React.createContext<Slot | undefined>(undefined);
 
-// Only the current canvas and one ordinary return slot may hold
-// frozen frames. An open Live document belongs to the user.
+// Older canvases may keep a bounded subset of already paused stories.
+// An open Live document belongs to the user.
 export const LiveOnly = React.createContext(false);
 export const ReturnFrames = React.createContext<ReadonlySet<string> | undefined>(undefined);
 function protect(host: Host) {
@@ -403,6 +403,40 @@ function prepare(owner: Host, e: Event) {
   hosts().set(key, host);
   document.body.appendChild(container);
   render(host);
+}
+
+// A URL cache can restore signed photos after unmount, but losing an
+// image-less paused iframe means a full, serialized story boot. Beyond
+// the immediately previous page, keep only existing measured pauses.
+// Share the allowance across the next three roots, newest first.
+function olderPauses(pages: Map<string, Host>, previous?: Host) {
+  const keep = new Set<Host>();
+  if (!document.querySelector('meta[name="colab-fit"]')) return keep;
+  let slots = 12;
+  let pixels = 24 * 1024 * 1024;
+  for (const page of [...pages.values()].reverse()) {
+    if (keep.size === 3 || !slots) break;
+    if (page === previous || page.slot || protect(page) || !page.container.hasAttribute(PARKED_ATTRIBUTE)) continue;
+    const frames = page.container.querySelectorAll<HTMLIFrameElement>(
+      '[data-colab-paused-return] [data-story-frame-status="ready"]:not([data-story-frame-live]) iframe[data-story-frame-iframe]',
+    );
+    if (!frames.length || frames.length > slots) continue;
+    const ids = new Set<string>();
+    let area = 0;
+    for (const frame of frames) {
+      const id = frame.closest<HTMLElement>('[data-colab-item]')?.dataset.colabItem;
+      if (id) ids.add(id);
+      area += frame.clientWidth * frame.clientHeight || Infinity;
+    }
+    if (ids.size !== frames.length || area > pixels) continue;
+    slots -= ids.size;
+    pixels -= area;
+    keep.add(page);
+    if (page.retained?.size === ids.size && [...ids].every((id) => page.retained?.has(id))) continue;
+    page.retained = ids;
+    render(page);
+  }
+  return keep;
 }
 
 /** The newest entry is last. The previous page stays subscribed to file changes. */
@@ -497,8 +531,9 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
     document.body.appendChild(container);
     current = { container, root: createRoot(container) };
   }
+  const paused = olderPauses(pages, previous);
   pages.set(key, current);
-  const inactive = [...pages].filter(([, host]) => host !== current && !protect(host));
+  const inactive = [...pages].filter(([, host]) => host !== current && !paused.has(host) && !protect(host));
   // Retain the last painted page instead of a canceled destination.
   if (cover && inactive.length === 2 && inactive[0]?.[1] === previous && !inactive[1]?.[1].slot) inactive.reverse();
   for (const [oldest, evicted] of inactive.slice(0, Math.max(0, inactive.length + 1 - limit))) {
