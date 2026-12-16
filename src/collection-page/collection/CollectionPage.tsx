@@ -194,6 +194,12 @@ const Page = styled.div({
   flexDirection: 'column',
 });
 
+/** Anchor the loading line to the toolbar, independently of the canvas or sidebar. */
+const ToolbarEdge = styled.div({
+  position: 'relative',
+  flex: 'none',
+});
+
 /** The stories and, beside them, the thread sidebar. */
 const Main = styled.div({
   position: 'relative',
@@ -206,19 +212,20 @@ const Main = styled.div({
 // It never reads geometry during pan, or rerenders the stories as counts change.
 const Progress = styled.div(({ theme }) => ({
   position: 'absolute',
-  top: 0,
+  top: '100%',
   left: 0,
   right: 0,
   height: 2,
   pointerEvents: 'none',
   zIndex: 3,
+  background: theme.base === 'dark' ? 'rgba(69, 179, 255, 0.24)' : 'rgba(0, 112, 204, 0.16)',
   '&[hidden]': { display: 'none' },
   '& > span': {
     display: 'block',
     width: '100%',
     height: '100%',
     transformOrigin: 'left center',
-    background: theme.color.secondary,
+    background: theme.base === 'dark' ? '#45b3ff' : '#0070cc',
   },
 }));
 
@@ -228,8 +235,8 @@ function CanvasProgress() {
   const ref = useRef<HTMLDivElement>(null);
   const [counts, setCounts] = useState<PreviewCounts | null>(null);
   useLayoutEffect(() => {
-    const page = ref.current?.parentElement;
-    if (!page) return;
+    const canvas = ref.current?.closest('[data-colab-collection]')?.querySelector('[data-colab-canvas]');
+    if (!canvas) return;
     let timer: number | undefined;
     let complete: number | undefined;
     let showing = false;
@@ -242,7 +249,7 @@ function CanvasProgress() {
       complete = undefined;
     };
     const update = () => {
-      const frames = Array.from(page.querySelectorAll('[data-colab-in-view]'));
+      const frames = Array.from(canvas.querySelectorAll('[data-colab-in-view]'));
       const next = { ready: 0, failed: 0, total: frames.length };
       for (const frame of frames) {
         const paint = frame.getAttribute('data-colab-paint');
@@ -281,7 +288,7 @@ function CanvasProgress() {
       }
     };
     const watch = new MutationObserver(update);
-    watch.observe(page, {
+    watch.observe(canvas, {
       childList: true,
       attributes: true,
       attributeFilter: ['data-colab-in-view', 'data-colab-paint'],
@@ -1865,22 +1872,25 @@ function LoadedPage({
       data-colab-collection-arrangement={arrangementOf(shown.view)}
       data-colab-comment-mode={commentMode ? '' : undefined}
     >
-      <CollectionToolbar
-        name={shown.name}
-        nameMenu={
-          readOnly ? undefined : <CollectionNameMenu channel={channel} currentId={shown.id} name={shown.name} />
-        }
-        description={shown.description}
-        count={items.length}
-        onArrange={readOnly ? undefined : arrange}
-        readOnly={readOnly}
-        commenting={commentMode}
-        onCommentingChange={setCommentMode}
-        openThreads={threadState.threads.filter((thread) => thread.status === 'open').length}
-        globals={onGlobalChange ? toolbar : undefined}
-        globalValues={globals?.values}
-        onGlobalChange={onGlobalChange}
-      />
+      <ToolbarEdge>
+        <CollectionToolbar
+          name={shown.name}
+          nameMenu={
+            readOnly ? undefined : <CollectionNameMenu channel={channel} currentId={shown.id} name={shown.name} />
+          }
+          description={shown.description}
+          count={items.length}
+          onArrange={readOnly ? undefined : arrange}
+          readOnly={readOnly}
+          commenting={commentMode}
+          onCommentingChange={setCommentMode}
+          openThreads={threadState.threads.filter((thread) => thread.status === 'open').length}
+          globals={onGlobalChange ? toolbar : undefined}
+          globalValues={globals?.values}
+          onGlobalChange={onGlobalChange}
+        />
+        {items.length > 0 && <CanvasProgress />}
+      </ToolbarEdge>
       <Main>
         <CanvasSurface
           ref={canvasRef}
@@ -1925,7 +1935,6 @@ function LoadedPage({
           {domOrder.map(renderItem)}
           <SnapGuides guides={drag ? drag.guides : resizeGuides} />
         </CanvasSurface>
-        {items.length > 0 && <CanvasProgress />}
         {commentMode && (
           <ThreadSidebar
             threads={threadState.threads}

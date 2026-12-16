@@ -147,7 +147,31 @@ try {
     assert.deepEqual(await photo.evaluate((i) => [i.naturalWidth, i.naturalHeight]), [100, 10]);
     return photo.getAttribute('data-colab-asset');
   };
-  const key = await visit('one');
+  // Hold only the first image. At 0%, a transparent track made progress invisible.
+  const pixels = Promise.withResolvers();
+  const endpoint = origin + '/__colab_fit';
+  await page.route(endpoint, async (route) => {
+    if (route.request().headers()['x-colab-fit'] !== 'manifest') await pixels.promise;
+    await route.fallback();
+  });
+  const preview = page.frameLocator('#storybook-preview-iframe');
+  const line = preview.getByRole('progressbar', { name: 'Collection preview loading' });
+  const checkTrack = async () => {
+    try {
+      await line.waitFor({ state: 'visible', timeout: 8000 });
+      assert.equal(await line.getAttribute('aria-valuenow'), '0');
+      const bar = await preview.locator('[data-colab-collection-toolbar]').boundingBox();
+      const track = await line.boundingBox();
+      assert.ok(bar && track);
+      assert.deepEqual(track, { x: bar.x, y: bar.y + bar.height, width: bar.width, height: 2 });
+      assert.notEqual(await line.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+    } finally {
+      pixels.resolve();
+      await page.unroute(endpoint);
+    }
+  };
+  const [key] = await Promise.all([visit('one'), checkTrack()]);
+  await line.waitFor({ state: 'hidden', timeout: 3000 });
   assert.ok(key);
   assert.equal(await visit('two'), key);
   const switchTo = (id) =>
