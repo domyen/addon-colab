@@ -1,0 +1,98 @@
+# CoLab canvas replay index
+
+Use this with the [release checklist](canvas-regression-checklist.md). Each row names the closest automated check and the evidence the reviewer still has to collect. Keep **one result per case and matrix cell**, including failures, skips and missing evidence. The historical observations below expire on any change of build, fixture, profile or inputs.
+
+## Reproduce the checks
+
+Start in a disposable checkout with dependencies installed, an unused local port and `CHROME` pointing at the approved executable. Record the product revision and any test-only patch separately. Run one browser at a time. The fixture runner clears its work directory and loads **source**. Keep its printed output directory and logs. Confirm every expected filename actually ran, since the filters are substring matches.
+
+```sh
+pnpm build
+pnpm check:browser collection-inspect collection-title-inspection collection-comment-handoff collection-viewport-menu
+pnpm check:browser collection-live-inspect
+pnpm test
+pnpm lint
+pnpm typecheck
+COLAB_GUIDANCE=1 pnpm check:browser
+node scripts/verify-overview.mjs
+```
+
+The first two browser commands isolate the disputed assertions. Keep the full run even if the focused runs succeed. Guidance and tour can silently exit without the flag. The overview probe creates a separate temporary project. For the next probes set `PORT` to a disposable candidate with verified served bytes, `A` to the matching signed 19-item row and `B`, `C` to distinct signed collections. Save each invocation's output and exit status separately. Keep the 26% reversal fixture visually varied.
+
+```sh
+PAN_VERIFY_HEADED=1 PAN_VERIFY_BURST=1 PAN_VERIFY_RETURN="$B" PAN_VERIFY_SCHEME=light PAN_VERIFY_ZOOM=0.523 node scripts/verify-overview-pan.mjs "$PORT" "$A"
+node scripts/verify-collection-reversal.mjs "$PORT" "$A" "$B" "$C"
+```
+
+Repeat the burst for light and dark at both 0.523 and 0.26. Run the non-burst control without `PAN_VERIFY_RETURN` or `PAN_VERIFY_BURST`. These probes sample browser state. Pair them with the checklist’s independent first-paint filmstrip, input and presentation timestamps. Two round trips to B cannot stand in for a five-collection return.
+
+## Evidence map
+
+The stage observations refer to the isolated **c2ff2cd** stage reviewed here. This is a partial audit, with no release sign-off. “Open” means no matching proof in the reviewed receipts. The mechanical column uses suffixes of `scripts/check-collection-*.mjs`, names of standalone probes above or unit test filenames. The final column describes required additional evidence. Keep the complete criteria in the checklist.
+
+| Case    | Mechanical starting point                          | Observed on stage                                          | Still required                                                                                                                    |
+| ------- | -------------------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| OPEN-00 | overview, direct manager and preview               | Partial, both dry profiles and an idle visit with 19 ready | Verify actual review bytes, cold and idle visible manager and deep link, recovery                                                 |
+| OPEN-01 | frame-geometry, paused                             | Partial, dark hold, abort and 1200 × 73 retry ready        | Hold the visible child, let an offscreen image win, capture bounds, error and timeout                                             |
+| OPEN-02 | manual, progress timeline                          | Partial, dark 43–100 then retry 93–100                     | Record flush blue line from 0 through 100, failure, warm absence and toolbar                                                      |
+| OPEN-03 | reversal, return                                   | Partial, settled and interrupted switches                  | Time sidebar acknowledgment, inert old view and first usable destination pixels cold and warm, including the reported 1.2 s stall |
+| PAN-01  | burst, gestures                                    | Partial, 45 re-entries per theme at 0.523                  | Match every prior paint to first re-entry in both directions, all 19, both paths                                                  |
+| PAN-02  | burst, strip-window.test.ts, paused-return.test.ts | Open for controlled boundaries                             | Step over each band and retention edge, then reverse with delayed admission and pressure                                          |
+| PAN-03  | gestures, live-zoom                                | Open for physical input                                    | Trace actual trackpad and drag, frame intervals, response, document starts and cancellation                                       |
+| PIX-01  | burst, photo-density.test.ts                       | Partial, regional zoom and scroll captures                 | Compare center and both edge crops at exact DPR, including 200 CSS px at 2×                                                       |
+| PIX-02  | strip-window.test.ts, asset-cache.test.ts          | Partial, layered image dimensions                          | Verify visible source coverage, strip joins and delayed, failed and reversed upgrades at each boundary                            |
+| PIX-03  | signature.test.ts, globals.test.ts                 | **Failed** PIX-03-MEDIA below                              | Change one identity input at a time including revision, verify rejection, replacement and recovery                                |
+| PIN-01  | inspect, comment-handoff                           | Open                                                       | Check immediate point, focus, clipping, rejected pick and no unintended Live across all collections                               |
+| PIN-02  | comment-handoff, canvas-comments                   | Open                                                       | Save before and after delayed DOM, check visible acknowledgment and exact normalized pin through hydration                        |
+| PIN-03  | comments-fixes, focus-thread                       | Open                                                       | Release old success and failure after another draft opens, verify recovery and recipient                                          |
+| PIN-04  | comments-reload, threads                           | Open                                                       | Compare disposable persisted data across all collections, reply, resolution and original thread                                   |
+| RET-01  | burst with return, return, keep-alive.test.ts      | **Strict host check failed** at 0.523                      | Repeat with user state and recipients below, include first and settled crops on every return                                      |
+| RET-02  | asset-cache.test.ts, photo-density.test.ts         | Open for controlled residency                              | Seed compact, full, stronger, bytes-only and missing-strip states independently, hold fresh detail                                |
+| RET-03  | reversal                                           | Partial, interrupted routes sampled                        | Verify actual click spacing and cancellation phase, late B, same-target repeat and all input recipients                           |
+| RET-04  | frame-links, return                                | Partial, one Back/Forward trace                            | Separate story return, native history, reload, reduced motion and dark full-surround capture                                      |
+| RET-05  | paused, live-inspect, inspect                      | Open                                                       | Separate frozen comment and explicit Live below, serialize boots, cancel, refresh and trigger targeted and unknown HMR            |
+| RET-06  | guidance, tour                                     | Open                                                       | Time the five real stops, skip, reverse, pin landing and thread identity                                                          |
+| KEY-01  | title-inspection, inspect, live-inspect            | Open                                                       | Run both title I paths below, then verify Tab, other shortcuts and editor ownership after reversal                                |
+| KEY-02  | select, canvas-width, canvas-height                | Open                                                       | Repeat grip, Escape and blank click, inspect cursor and edge hits on a small control                                              |
+| SIZE-01 | viewport-menu, viewport-reflow, viewports, undo    | Open                                                       | Replay width and return below, then 375/768/1200 with pin, title, camera and undo                                                 |
+
+## Checks that need separate verdicts
+
+### PIX-03-MEDIA
+
+Run this fast reproduction on every candidate alongside the other PIX-03 changes. Use one preview document, a verified dual-profile signed provider, normal motion, DPR 2, 1680 × 1030, the 19-item row at 0.523 and visible patterned text. Keep the manager theme, viewport, camera and device scale fixed during media changes. Change browser `prefers-color-scheme` in place. Verify the actual media query and eligible render keys in the preview.
+
+1. Start light. Verify the crops and signed layers of four visible bodies. Reproduce the mixed-source precondition by withholding one focal item's requested detail during zoom out to about 0.317216. Let that item fall back to a real preview. Restore requests and zoom back to 0.523. Record the resulting paths. Run a separate control without the induced miss.
+2. Start a filmstrip and event trace **before** the switch. Mark the media change and the preview’s observed change separately. Switch to dark. For each already painted body record the last valid crop, invalidation, request or decoded reuse, readiness, first replacement paint and input handoff. Inspect the first samples, the 100 ms region and every subsequent presentation through settlement. Capture geometry, foreground color and a recognizable feature, including the three former stills.
+3. Change back to light in the same document. Prove that eligible signed sources are reconsidered and reused or fetched, decoded and painted. Record whether a remaining real surface has a legitimate reason such as explicit Live or a profile mismatch. A cache hit may generate no request. Repeat the reverse before dark has settled, then release delayed dark completions.
+4. Fail any blank, near-flat substitution, layout jump, wrong-theme current asset, stale ownership or failure to readmit eligible assets. The intent and render revision change immediately. Keep coherent outgoing content inert and identified as outgoing until a matching trusted target or truthful real stand-in paints. A stale completion cannot take ownership. Check boot serialization separately. Do not require 19 real frames.
+
+The c2ff2cd mixed-source trace lost three sources about 28 ms after the dark phase began. The first dark capture near 100 ms was nearly flat. The filmstrip review placed real content at roughly 557, 1054 and 1492 ms. The first corresponding real-ready samples were at 566, 1056 and 1495 ms. No signed readmission or new asset request appeared during the roughly 2.54 s light-return observation. These times locate the failure in the recording and are **not** allowed gaps or latency budgets. Preserve the trace, manifest, network events and warm, first and settled crops for both directions under this proof ID.
+
+### Frozen comment, explicit Live and keyboard inspection
+
+1. Start with a ready paused child and a frozen sibling. Record the child document, scroll and camera. Double-click a target. Verify a focused, correctly anchored draft, one inspection, unchanged paused document and zero Live starts. Cancel just the editor.
+2. With inspection still active, click the **Live** button on that item. Only now wait for its matching Live child and actual interactive pixels. Check sibling, scroll, camera, running animation, Escape, text input and Pause. The original c2ff2cd `live-inspect` waits for Live immediately after double-click. Preserve that failure and record the explicit-action rerun separately. Check the script revision before interpreting a timeout.
+3. In a fresh paused state with no inspection, focus the title and press **I**. Expect Live inspection. Press **I** again to exit inspection while Live remains. Separately double-click a paused child, Cancel, confirm frozen inspection is still active, then press title **I** once. This explicit title action must start Live inspection too. On c2ff2cd it exits frozen inspection instead. The subsequent change in c62cb1c targets this branch and needs fresh proof. Record focus, mode and starts at each step. A successful button click cannot clear the keyboard case.
+
+### Responsive bodies and deferred children
+
+In `viewport-menu`, keep the saved setting, body client width, screen rectangle, intersection, child width, document, story ID and readiness separate. Inspect the `SIZE-01` log with matching numbered layout, entry and settled images. For the 700 px grid and columns case, a missing child alone leaves the test incomplete. Require all three bodies at 700, every mounted child at 700 and every intersecting child ready with the expected content. Pan the initially clipped-out item into view and verify its own visible child at 700. Repeat for mixed widths, Auto and story overrides. Entry images follow a poll and can miss a transient. Capture the complete gesture separately, including the trip back to a previously painted body at unchanged width.
+
+### Repeated sidebar returns
+
+Run A B A, A B C A and A B C D E A in one settled sequence, sharing the ending A with the next start. Keep the existing strict host assertion. Record these outcomes independently before departure, on the first active sample, through every presented return frame and at rest.
+
+- Track manager, outer document, host and child identities, navigation starts, same-key sources, actual decoded dimensions, matching crop, camera and visible bounds. Track ownership even while a cover is visible.
+- Repeat once with an identifiable selection and once with an unsent disposable draft. Compare item, focus, draft digest, anchor, recoverability and persisted data before and after. Verify a single pointer, wheel and keyboard recipient with observable responses on the active surface and no parked response.
+- Report a host replacement even if pixels match. A changed host alone does not establish user-visible loss. Missing state evidence keeps the case open. A blank, softer crop, lost state, unintended navigation or wrong recipient fails independently even with the same host.
+
+## Scope of the historical receipts
+
+The isolated build was `c2ff2cdfb14e1a2a96fe4ed3bccea71fb71fd92a`, 17-file SHA-256 `1b6ae109b37cb77084e9c5f42718a764c09f9a2f08ff739e682a659485108529`. Check each served digest separately. The staged row had **13 stills and six real-only items**, distinct from the original 14/5 report. The light and dark Brave runs used DPR 2 and normal motion.
+
+- At 0.523 the burst logs sampled 890 light and 892 dark animation frames, each with 45 re-entries and two returns. Both reported zero warm soft samples and gaps. Preserve all cold and soft counts. These samples cannot exclude a missed presentation.
+- At 0.1 the return evidence recorded 16 ready visible items. At 0.523 the two profiles each recorded four ready on first return samples, unchanged sampled camera and sources, one active owner and zero measured difference in the four selected grayscale crops. The original host survived step 2 and changed at steps 5 and 10. The captures omit draft, selection and actual event recipients.
+- A low-resolution base layer can sit under a stronger detail layer. One 768 CSS px story at 0.523 showed an 85 px base and an 807 px layer. Compare the visible region of the composite with the expected crop. Neither layer width alone proves the delivered quality.
+
+Keep diagnostic fixture results, stage observations and actual review results in separate records. Never carry a result forward to a changed candidate.

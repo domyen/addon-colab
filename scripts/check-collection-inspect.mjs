@@ -125,7 +125,28 @@ try {
       await page.keyboard.up('Shift');
       await wait();
       check('Shift on preview toggles membership', (await selected()) === '');
+      const paused = await frame.elementHandle();
+      const documentBefore = await paused.evaluate((el) => el.contentWindow.performance.timeOrigin);
       await page.mouse.dblclick(x, y);
+      const composer = draft.locator('textarea');
+      await composer.waitFor({ timeout: 1500 });
+      check(
+        'paused double-click focuses a draft on the same document without enabling Live',
+        (await composer.evaluate((el) => el.ownerDocument.activeElement === el)) &&
+          (await draft.innerText()).includes('Save draft') &&
+          (await paused.evaluate(
+            (el, start) =>
+              el.isConnected &&
+              el.hasAttribute('data-story-frame-open') &&
+              el.contentWindow.performance.timeOrigin === start,
+            documentBefore,
+          )) &&
+          !(await root.locator('[data-story-frame-live]').count()),
+      );
+      await draft.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await draft.waitFor({ state: 'detached' });
+      check('Cancel leaves the paused frame in inspection', (await root.locator('[data-inspecting]').count()) === 1);
+      await item('b').getByRole('button', { name: 'Live', exact: true }).click();
     } else {
       await title('b').focus();
       await page.keyboard.press('i');
