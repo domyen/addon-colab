@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { rememberPaused } from './paused-return';
+import { needsDetailPool, rememberPaused } from './paused-return';
 
 it('keeps a mixed row of recent paused stories without evicting another canvas', () => {
   const canvas = {} as Element;
@@ -77,4 +77,20 @@ it('bounds oversized returns independently per canvas and shares the regional li
   expect(detail).toBe(2);
   for (const dispose of retire) dispose();
   expect([ordinary, detail]).toEqual([0, 0]);
+});
+
+it('keeps small return canvases from evicting a full measured row', () => {
+  const ownerDocument = {};
+  const canvas = (length: number) => ({ ownerDocument, querySelectorAll: () => ({ length }) }) as unknown as Element;
+  const row = canvas(19);
+  const leases = Array.from({ length: 13 }, () => vi.fn());
+  const area = 2 * 1024 * 1024;
+  for (const lease of leases) rememberPaused(row, lease, area, needsDetailPool(row, area));
+  for (const count of [2, 2, 6]) {
+    const other = canvas(count);
+    for (let i = 0; i < count; i++) rememberPaused(other, vi.fn(), area, needsDetailPool(other, area));
+  }
+  for (const lease of leases) expect(lease.mock.calls).toEqual([[true]]);
+  expect(needsDetailPool(canvas(2), 5 * 1024 * 1024)).toBe(true);
+  expect(needsDetailPool(canvas(7), area)).toBe(true);
 });

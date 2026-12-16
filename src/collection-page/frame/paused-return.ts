@@ -11,6 +11,13 @@ const detail = new WeakMap<Document, Map<Lease, number>>();
 const MAX_FRAMES = 6;
 const MAX_AREA = 24 * 1024 * 1024;
 
+// Only charge the shared detail pool when the row could displace an
+// ordinary return. A small collection already has a bounded local window
+// and olderPauses charges those documents to the aggregate ordinary cap.
+export function needsDetailPool(canvas: Element, area: number) {
+  return area > MAX_AREA / MAX_FRAMES || canvas.querySelectorAll('[data-colab-item]').length > MAX_FRAMES;
+}
+
 export function rememberPaused(canvas: Element, lease: Lease, area: number, regional = false) {
   const limit = regional ? 96 * 1024 * 1024 : MAX_AREA;
   if (!(area > 0 && area <= limit)) return;

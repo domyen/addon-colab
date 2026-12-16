@@ -29,7 +29,7 @@ import { openPausedFrame } from './paused-frame';
 import { overviewFrame, regionalOverview, PhotoLayer, usePhoto, useProfileCover } from './atlas';
 import { TourSlot, LiveOnly, ReturnFrames } from '../keep-alive';
 import { useNearViewport } from './use-near-viewport';
-import { rememberPaused } from './paused-return';
+import { needsDetailPool, rememberPaused } from './paused-return';
 import { listenToStory } from '../canvas/frame-input';
 import { forwardZoomWheel } from './zoom-wheel';
 
@@ -295,14 +295,16 @@ export function StoryFrame({
   // bounded set of measured rows without a compatible image. Closer zooms
   // also keep the ordinary spatial margin and the existing return allowance.
   const signedGeometry = itemId || overlay ? overviewFrame(frozenSrc, width) : undefined;
-  const [recent, setRecent] = useState(false);
+  const [recent, setRecent] = useState<false | 'detail' | 'ordinary'>(false);
   const regional = !!signedGeometry?.levels.length && regionalOverview();
   const canRemember =
     !!itemId && !!signedGeometry && readyForTour && (!photo || (regional && photo.needsStory)) && !slot && !liveOnly;
   useLayoutEffect(() => {
     const canvas = rootRef.current?.closest('[data-colab-canvas]');
     if (!canRemember || !canvas) return;
-    return rememberPaused(canvas, setRecent, width * (height ?? measured ?? signedGeometry.height), regional);
+    const area = width * (height ?? measured ?? signedGeometry.height);
+    const detail = regional && needsDetailPool(canvas, area);
+    return rememberPaused(canvas, (held) => setRecent(held && (detail ? 'detail' : 'ordinary')), area, detail);
   }, [canRemember, key, width, height, measured, signedGeometry, regional]);
   const retainedPause = readyForTour && ((canRemember && recent) || (photo?.needsStory && (classic || parkOverview)));
   // A real renderer is already usable. Prepare a returning signed
@@ -709,7 +711,7 @@ export function StoryFrame({
   return (
     <div
       ref={rootRef}
-      data-colab-paused-return={canRemember && recent ? (regional ? 'detail' : '') : undefined}
+      data-colab-paused-return={canRemember && recent ? (recent === 'detail' ? 'detail' : '') : undefined}
       data-colab-in-view={visible ? '' : undefined}
       data-colab-placeholder={placeholder ? '' : undefined}
       data-colab-paint={
