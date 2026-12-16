@@ -78,7 +78,7 @@ export function createOverview(
   provider: OverviewProvider,
   origin: string,
   root: string,
-  changed: (keys: Record<string, string>) => void,
+  changed: (keys: Record<string, string>, reason?: 'style') => void,
 ) {
   const { agent, motion, scheme, dpr, frames } = provider;
   if (!agent || !frames.length || frames.length > 128) throw Error('Invalid overview configuration');
@@ -140,7 +140,10 @@ export function createOverview(
         if (busy?.key === old) busy.abort.abort();
       }
     }
-    changed(retired);
+    // Only a known stylesheet edit can retain an already presented
+    // layer as visibly superseded. Unknown changes clear it immediately.
+    if (affected.length && file?.endsWith('.css')) changed(retired, 'style');
+    else changed(retired);
   }
   async function read(key: string): Promise<Buffer | undefined> {
     if (closed) return;
@@ -229,7 +232,11 @@ export function createOverview(
 }
 
 const route = '/__colab_fit';
-export function registerOverview(app: DevServerApp, o: Settings, changed: (keys: Record<string, string>) => void) {
+export function registerOverview(
+  app: DevServerApp,
+  o: Settings,
+  changed: (keys: Record<string, string>, reason?: 'style') => void,
+) {
   if (!enabled(o) || !app.server || !o.overview) return;
   const host = '127.0.0.1:' + o.port,
     origin = 'http://' + host;

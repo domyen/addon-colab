@@ -289,7 +289,7 @@ export function StoryFrame({
     visible,
   );
   const covered = useRef(false);
-  covered.current = !!photo?.photo || !!refresh.previous;
+  covered.current = !!photo?.photo || !!photo?.previous || !!refresh.previous;
   const [keyboardFocus, setKeyboardFocus] = useState(false);
   const focused = keyboardFocus || selected || inspecting || activeComment || live || (touring && !prefetch);
   const started = load.key === key && load.status.kind !== 'idle' && load.status.kind !== 'queued';
@@ -541,6 +541,13 @@ export function StoryFrame({
       setRefresh((current) => (current.previous === previous ? { serial: current.serial } : current));
   }, [previous, retiring]);
   const overview = !ready && !failed && !retiring ? photo?.photo : undefined;
+  const outgoing = photo?.previous;
+  const prior =
+    visible && near && !failed && !ready && !retiring && !parkOverview && !live && !inspecting ? outgoing : undefined;
+  useLayoutEffect(() => {
+    if (outgoing && !prior) outgoing.done();
+  }, [outgoing, prior]);
+  const layer = overview ?? prior?.photo;
   const signature = overlay && overviewFrame(frozenSrc, width);
   const renderKey = signature?.levels[0]?.key;
   const measurementOnly = signature?.footprint && signature;
@@ -568,7 +575,7 @@ export function StoryFrame({
       data-colab-await-return={
         measurementOnly && !ready && !failed && seenMeasurements.has(measurementOnly) ? '' : undefined
       }
-      data-colab-paint={ready || overview || retiring ? 'ready' : failed ? 'error' : 'pending'}
+      data-colab-paint={prior || retiring ? 'updating' : ready || overview ? 'ready' : failed ? 'error' : 'pending'}
       onFocusCapture={() => setKeyboardFocus(true)}
       onBlurCapture={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setKeyboardFocus(false);
@@ -597,10 +604,10 @@ export function StoryFrame({
         noteMode={noteMode}
         fit={fit}
         headerActions={headerActions}
-        overview={!!overview || !!retiring}
+        overview={!!layer || !!retiring}
         overlay={overlay?.({ iframe: ready ? iframeElement : null, status, still: !!overview, renderKey })}
       >
-        {overview && <PhotoLayer photo={overview} />}
+        {layer && <PhotoLayer photo={layer} previous={!!prior} />}
         {retiring && (
           <iframe
             key={retiring.key}
@@ -618,7 +625,7 @@ export function StoryFrame({
             }}
           />
         )}
-        {retiring && (
+        {(retiring || prior) && (
           <span
             role="status"
             style={{
@@ -635,7 +642,7 @@ export function StoryFrame({
               pointerEvents: 'none',
             }}
           >
-            Updating…
+            Previous · Updating…
           </span>
         )}
         {mounted && (

@@ -46,8 +46,14 @@ it('keeps the active image while retiring an idle level, then forgets the invali
   put('next');
   expect(cache.acquire('idle')).toBeUndefined();
   expect(cache.acquire('shared')).toBe('blob:shared');
-  cache.remove('shared');
+  cache.remove('shared', true);
   expect(cache.acquire('shared')).toBeUndefined();
+  expect(cache.peek('shared')).toBeUndefined();
+  cache.release('shared');
+  expect(cache.reserve(4)).toBe(false);
+  cache.release('shared');
+  expect(cache.reserve(4)).toBe(true);
+  cache.discard(4, 'blob:unused');
   cache.clear();
   expect(cache.reserve(8)).toBe(true);
 });

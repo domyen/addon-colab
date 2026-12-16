@@ -49,13 +49,17 @@ export class AssetCache {
 // pinned entry cannot be evicted, including while two mounts briefly overlap.
 // In-flight decodes and idle returns all draw from the same pixel budget.
 export class DecodedImages {
-  private images = new Map<string, { image: HTMLImageElement; bytes: number; users: number; overview: boolean }>();
+  private images = new Map<
+    string,
+    { image: HTMLImageElement; bytes: number; users: number; overview: boolean; retired?: boolean }
+  >();
   private used = 0;
   constructor(private readonly limit: number) {}
   // Optional return covers may use spare space but must never evict a
   // requested tier. A lookup here doesn't pin or promote the source.
   peek(key: string) {
-    return this.images.get(key)?.image;
+    const entry = this.images.get(key);
+    return entry?.retired ? undefined : entry?.image;
   }
   reserve(bytes: number, optional = false) {
     if (optional && this.used + bytes > this.limit) return false;
@@ -84,9 +88,15 @@ export class DecodedImages {
     this.used -= bytes;
     if (url) URL.revokeObjectURL(url);
   }
-  remove(key: string) {
+  remove(key: string, keepDisplayed = false) {
     const e = this.images.get(key);
     if (!e) return;
+    // Refuse every new reader immediately. A retiring CSS layer still
+    // counts against the budget until its final display lease ends.
+    if (keepDisplayed && e.users) {
+      e.retired = true;
+      return;
+    }
     this.images.delete(key);
     this.discard(e.bytes, e.image.src);
   }
@@ -95,7 +105,7 @@ export class DecodedImages {
   }
   acquire(key: string) {
     const entry = this.images.get(key);
-    if (!entry) return;
+    if (!entry || entry.retired) return;
     this.images.delete(key);
     this.images.set(key, entry);
     entry.users++;
@@ -112,6 +122,6 @@ export class DecodedImages {
   }
   release(key: string) {
     const entry = this.images.get(key);
-    if (entry) entry.users--;
+    if (entry && --entry.users === 0 && entry.retired) this.remove(key);
   }
 }

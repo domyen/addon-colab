@@ -19,6 +19,15 @@ const install = (channel: unknown) => {
     window.frameElement?.id === 'storybook-preview-iframe' &&
     document.querySelector('meta[name="colab-fit"]')
   ) {
+    // A navigating document may not have connected to Vite yet. Its
+    // parent's update must revoke that boot too, through the same queue.
+    import.meta.hot?.on('vite:beforeUpdate', () => {
+      for (const frame of document.querySelectorAll(
+        '[data-colab-canvas] [data-story-frame-status="loading"]:not([data-story-frame-live]) iframe[data-story-frame-iframe]',
+      )) {
+        frame.dispatchEvent(new Event('colab-frozen-update', { cancelable: true }));
+      }
+    });
     // One subscription, including while the last collection is unmounted.
     (channel as ChannelLike).on('colab:overview-expired', expire);
     if (new URLSearchParams(location.search).get('id')?.startsWith('colab-collection-')) prepareOverview();

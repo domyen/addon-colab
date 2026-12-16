@@ -12,7 +12,7 @@ const cache = new AssetCache(4 * 1024 * 1024);
 let index: Atlas | undefined;
 let pending: Promise<void> | undefined;
 let disabled = false;
-const revisions = new Set<() => void>();
+const revisions = new Set<(style?: boolean) => void>();
 const headers = (key: string) => ({ 'x-colab-fit': key, 'x-colab-revision': index?.sig ?? '' });
 function enabled() {
   return (
@@ -40,7 +40,7 @@ export function invalidate() {
   index = undefined;
   for (const fn of revisions) fn();
 }
-export function expire(keys: unknown) {
+export function expire(keys: unknown, reason?: unknown) {
   if (!index && !pending) return;
   if (!index || !keys || typeof keys !== 'object') return invalidate();
   index.rows = index.rows.filter((row) => !row.footprint || !Object.hasOwn(keys, row.footprint));
@@ -49,12 +49,12 @@ export function expire(keys: unknown) {
       const next = (keys as Record<string, unknown>)[l.key];
       if (typeof next !== 'string' || !/^[a-f0-9]{64}\.png$/.test(next)) return l;
       cache.remove(l.key);
-      decoded.remove(l.key);
-      decoded.remove(coverKey(l));
+      decoded.remove(l.key, reason === 'style');
+      decoded.remove(coverKey(l), reason === 'style');
       return { ...l, key: next };
     });
   }
-  for (const fn of revisions) fn();
+  for (const fn of revisions) fn(reason === 'style');
 }
 // Start alongside the collection module, before its first React layout.
 // No image is requested here and ordinary stories have no manifest cost.
@@ -205,7 +205,7 @@ async function decode(level: Level, signal: AbortSignal, overview: boolean) {
     throw e;
   }
 }
-type View = { wake: boolean; photo?: Photo; zoomTarget?: boolean };
+type View = { previous?: { photo: Photo; done: () => void }; wake: boolean; photo?: Photo; zoomTarget?: boolean };
 // Read no layout on wheel. The next settled visibility pass already has
 // the frame's projected bounds, including canvas pan and page offsets.
 const zoomPoints = new WeakMap<Element, { x: number; y: number; until: number }>();
@@ -298,12 +298,14 @@ export function usePhoto(
     const item = el.closest('[data-colab-item]');
     const lifetime = new AbortController();
     let photo: Photo | undefined, loading: AbortController | undefined, key: string | undefined;
+    let superseded = false;
     const stop = () => {
       loading?.abort();
       loading = undefined;
       key = undefined;
     };
     const retire = () => {
+      superseded = false;
       stop();
       if (photo) decoded.release(photo.cacheKey);
       photo = undefined;
@@ -345,6 +347,7 @@ export function usePhoto(
         fail();
         return;
       }
+      if (superseded) return;
       if (root.closest('[data-colab-parked]')) {
         stop();
         // The outgoing canvas can still be painting during a route change.
@@ -483,9 +486,23 @@ export function usePhoto(
     };
     const release = observe(root);
     updates.add(sync);
-    const expired = () => {
-      if (!index || (key && !row.levels.some((l) => l.key === key)) || (photo && !row.levels.includes(photo.level)))
-        fail();
+    const expired = (style = false) => {
+      if (index && (!key || row.levels.some((l) => l.key === key)) && (!photo || row.levels.includes(photo.level)))
+        return;
+      if (
+        style &&
+        unchanged() &&
+        photo &&
+        !row.levels.includes(photo.level) &&
+        !root.closest('[data-colab-parked]') &&
+        (superseded || el.querySelector('img[data-colab-photo]'))
+      ) {
+        // The stale source is no longer a valid thumbnail. Keep only
+        // this paint, inert and explicitly labeled, until replacement.
+        stop();
+        superseded = true;
+        set({ wake: true, previous: { photo, done: fail } });
+      } else fail();
     };
     revisions.add(expired);
 
@@ -506,17 +523,19 @@ export function usePhoto(
         wake: active || view.wake,
         zoomTarget: view.photo?.row === row && view.zoomTarget,
         height: row.height,
+        previous: unchanged() && view.previous?.photo.row === row ? view.previous : undefined,
         photo: unchanged() && view.photo?.row === row && row.levels.includes(view.photo.level) ? view.photo : undefined,
       }
     : undefined;
 }
-export function PhotoLayer({ photo }: { photo: Photo }) {
+export function PhotoLayer({ photo, previous }: { photo: Photo; previous?: boolean }) {
   const { level: l, url } = photo;
   const factor = l.zoom * devicePixelRatio;
   return (
     <img
-      data-colab-photo={l.bucket}
-      data-colab-asset={l.key}
+      data-colab-photo={previous ? undefined : l.bucket}
+      data-colab-asset={previous ? undefined : l.key}
+      data-colab-retiring-photo={previous ? '' : undefined}
       src={url}
       aria-hidden
       alt=""

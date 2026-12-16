@@ -65,7 +65,9 @@ export const experimental_devServer = async <A extends DevServerApp>(
 ): Promise<A> => {
   if (enabled(options)) {
     const key = scope(options);
-    const service = registerOverview(app, options, (keys) => channels.get(key)?.emit('colab:overview-expired', keys));
+    const service = registerOverview(app, options, (keys, reason) =>
+      channels.get(key)?.emit('colab:overview-expired', keys, reason),
+    );
     if (service) {
       servicesByOrigin.set(key, service);
       app.server?.once('close', () => {

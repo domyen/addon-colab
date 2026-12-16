@@ -251,9 +251,30 @@ try {
   await page.mouse.click(marker.x + marker.width - 1, marker.y + marker.height / 2);
   assert.equal(await composer.inputValue({ timeout: 3000 }), 'Local draft');
   assert.equal(await visit('one'), key);
-  appendFileSync(file('src/stories/button.css'), '\n/* test revision */\n');
-  await photo.waitFor({ state: 'detached', timeout: 8000 });
+  const displayed = await photo.getAttribute('src');
+  const isFrozen = (u) =>
+    u.origin === origin && u.searchParams.get('id') === frame.storyId && u.searchParams.get('freeze') === 'finished';
+  let resume;
+  const held = new Promise((done) => {
+    resume = done;
+  });
+  await page.route(isFrozen, async (route) => {
+    await held;
+    await route.continue();
+  });
+  const previous = root.locator('[data-colab-paint="updating"] img[data-colab-retiring-photo]');
+  try {
+    appendFileSync(file('src/stories/button.css'), '\n/* test revision */\n');
+    await previous.waitFor({ state: 'visible', timeout: 8000 });
+    assert.equal(await photo.count(), 0);
+    assert.equal(await previous.getAttribute('src'), displayed);
+    assert.equal(await previous.getAttribute('data-colab-asset'), null);
+  } finally {
+    resume();
+    await page.unroute(isFrozen);
+  }
   await iframe.waitFor({ state: 'visible', timeout: 8000 });
+  assert.equal(await previous.count(), 0);
   assert.notEqual(await visit('two'), key);
   console.log('Shared overview, physical dimensions, real button handoff and CSS invalidation passed.');
 
