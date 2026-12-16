@@ -51,3 +51,17 @@ it('keeps the active image while retiring an idle level, then forgets the invali
   cache.clear();
   expect(cache.reserve(8)).toBe(true);
 });
+
+it('keeps the smallest idle tier through detail churn and a refused reservation', () => {
+  const cache = new DecodedImages(12);
+  for (const key of ['small', 'large', 'busy']) {
+    expect(cache.reserve(4)).toBe(true);
+    cache.store(key, { src: 'blob:' + key } as HTMLImageElement, 4, key === 'small');
+    if (key !== 'busy') cache.release(key);
+  }
+  expect(cache.reserve(10)).toBe(false);
+  expect(cache.reserve(4)).toBe(true);
+  expect(cache.acquire('small')).toBe('blob:small');
+  expect(cache.acquire('large')).toBeUndefined();
+  cache.clear();
+});

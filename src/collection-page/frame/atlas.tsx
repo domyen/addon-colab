@@ -1,10 +1,10 @@
 import { PassiveWork } from './activity';
-import { matchingRender } from './signature';
+import { matchingFootprint, matchingRender } from './signature';
 import { AssetCache, DecodedImages } from './asset-cache';
 import React, { useState, useLayoutEffect, type RefObject } from 'react';
 import { CANVAS_MOVED_EVENT } from '../comments/frame-geometry';
 type Level = { key: string; bucket: number; cols: number; rows: number; zoom: number; dx: number; dy: number };
-type Row = { path: string; width: number; height: number; levels: Level[] };
+type Row = { footprint?: string; path: string; width: number; height: number; levels: Level[] };
 type Atlas = { sig: string; scheme: string; agent: string; motion: boolean; dpr: number; rows: Row[] };
 const path = '/__colab_fit';
 export const OverviewScope = React.createContext(false);
@@ -41,7 +41,9 @@ export function invalidate() {
   for (const fn of revisions) fn();
 }
 export function expire(keys: unknown) {
+  if (!index && !pending) return;
   if (!index || !keys || typeof keys !== 'object') return invalidate();
+  index.rows = index.rows.filter((row) => !row.footprint || !Object.hasOwn(keys, row.footprint));
   for (const row of index.rows) {
     row.levels = row.levels.map((l) => {
       const next = (keys as Record<string, unknown>)[l.key];
@@ -53,30 +55,37 @@ export function expire(keys: unknown) {
   }
   for (const fn of revisions) fn();
 }
+// Start alongside the collection module, before its first React layout.
+// No image is requested here and ordinary stories have no manifest cost.
+function loadIndex() {
+  return (pending ??= fetch(path, {
+    method: 'POST',
+    headers: headers('manifest'),
+    cache: 'no-store',
+    credentials: 'omit',
+    mode: 'same-origin',
+    redirect: 'error',
+    // A slow optional manifest must not block ordinary content.
+    signal: AbortSignal.timeout(180),
+  })
+    .then(async (r) => {
+      if (!r.ok || r.headers.get('Content-Type') !== 'application/json') throw Error();
+      const data: Atlas = await r.json();
+      if (!disabled && data.rows.length > 0 && data.rows.length <= 128) index = data;
+      if (!unchanged()) invalidate();
+    })
+    .catch(invalidate));
+}
+export function prepareOverview() {
+  if (enabled()) void loadIndex();
+}
 export function useOverview() {
   const should = enabled();
   const [wait, set] = useState(should && !index);
   useLayoutEffect(() => {
     if (!should) return;
     let alive = true;
-    pending ??= fetch(path, {
-      method: 'POST',
-      headers: headers('manifest'),
-      cache: 'no-store',
-      credentials: 'omit',
-      mode: 'same-origin',
-      redirect: 'error',
-      // A slow optional manifest must not block ordinary content.
-      signal: AbortSignal.timeout(180),
-    })
-      .then(async (r) => {
-        if (!r.ok || r.headers.get('Content-Type') !== 'application/json') throw Error();
-        const data: Atlas = await r.json();
-        if (!disabled && data.rows.length > 0 && data.rows.length <= 128) index = data;
-        if (!unchanged()) invalidate();
-      })
-      .catch(invalidate);
-    void pending.then(() => {
+    void loadIndex().then(() => {
       if (alive) set(false);
     });
     const media = matchMedia('(prefers-reduced-motion: reduce)');
@@ -99,7 +108,7 @@ export function useOverview() {
 // Canonical CSS dimensions belong to the signed row. Bucket size and
 // compositor offsets never change frame or pin coordinates.
 export function overviewFrame(src: string, width: number) {
-  if (index && unchanged()) return matchingRender(index.rows, location.origin, src, width);
+  if (index && unchanged()) return matchingFootprint(index.rows, location.origin, src, width);
 }
 type Photo = { row: Row; level: Level; url: string };
 // A project capture can be expensive. Queue before sending the request so
@@ -108,7 +117,7 @@ type Photo = { row: Row; level: Level; url: string };
 const requests = new PassiveWork(1);
 const work = new PassiveWork();
 const decoded = new DecodedImages(48 * 1024 * 1024);
-async function decode(level: Level, signal: AbortSignal) {
+async function decode(level: Level, signal: AbortSignal, overview: boolean) {
   const bytes = level.cols * level.rows * 4;
   if (!decoded.reserve(bytes)) throw Error();
   const image = new Image();
@@ -136,7 +145,7 @@ async function decode(level: Level, signal: AbortSignal) {
         throw Error();
     });
     if (signal.aborted || !unchanged()) throw Error();
-    return decoded.store(level.key, image, bytes);
+    return decoded.store(level.key, image, bytes, overview);
   } catch (e) {
     decoded.discard(bytes, image.src);
     throw e;
@@ -326,7 +335,7 @@ export function usePhoto(
             if (!job.signal.aborted) set(real);
           }, 180)
         : undefined;
-      void decode(level, job.signal)
+      void decode(level, job.signal, level === row.levels[row.levels.length - 1])
         .then(() => {
           // The camera may have moved while the browser was decoding.
           // Re-evaluate the desired level before replacing the visible URL.

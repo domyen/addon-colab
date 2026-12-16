@@ -138,7 +138,7 @@ import { type Draft, isTyping, useCommentModeKeys, useThreads } from '../comment
 import { isCollectionParked, onCollectionShown, useParked } from '../parked';
 import { frameSizeKey, readFrameSize, rememberFrameSize } from '../frame/frame-size';
 import { storyFrameUrl } from '../frame/frame-url';
-import { OverviewScope, useOverview, overviewFrame, expire } from '../frame/atlas';
+import { OverviewScope, useOverview, overviewFrame } from '../frame/atlas';
 import { StoryFrame, storyBodyHeight, storyFrameTitles } from '../frame/StoryFrame';
 import { CollectionNameMenu } from './CollectionNameMenu';
 import { CollectionToolbar } from './CollectionToolbar';
@@ -463,11 +463,6 @@ const CollectionItem = memo(function CollectionItem({
   const [natural, setNatural] = useState<number | undefined>(undefined);
   const height = storyBodyHeight(item.height, natural ?? frame.estimatedHeight);
   useLayoutEffect(() => {
-    if (!frame.hintKey || frame.pending || parked || live) return;
-    const row = overviewFrame(storyFrameUrl(item.storyId, { viewport: frame.global, globals }), frame.width);
-    if (row) rememberFrameSize(frame.hintKey, frame.width, row.height);
-  }, [frame, globals, item.storyId, parked, live]);
-  useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
     const report = () =>
@@ -710,14 +705,6 @@ const CollectionItem = memo(function CollectionItem({
 
 export function CollectionPage(props: CollectionPageProps) {
   const wait = useOverview();
-  useEffect(() => {
-    if (!document.querySelector('meta[name="colab-fit"]')) return;
-    props.channel.on('colab:overview-expired', expire);
-    return () => {
-      props.channel.off('colab:overview-expired', expire);
-    };
-  }, [props.channel]);
-
   return (
     <OverviewScope.Provider value={true}>
       <LoadedPage {...props} manifestPending={wait} />

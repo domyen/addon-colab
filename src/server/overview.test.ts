@@ -182,3 +182,21 @@ it('never accepts browser-selected URLs, credentials, cross-site requests or a s
   expect(capture).toHaveBeenCalledOnce();
   server.emit('close');
 });
+
+it('retires a measured-only viewport with its dependency without exposing a capture key', async () => {
+  const capture = vi.fn(async () => undefined);
+  const provider = profile(capture);
+  provider.frames.push({ ...frame, width: 375, viewport: '375-100pct', height: 40, levels: [] });
+  const changed = vi.fn();
+  const s = createOverview(provider, origin, root, changed);
+  const row = JSON.parse(s.manifest().toString()).rows[2];
+  expect(row).toMatchObject({ height: 40, width: 375, levels: [] });
+  expect(await s.read(row.footprint)).toBeUndefined();
+  s.invalidate('src/index.ts');
+  expect(JSON.parse(s.manifest().toString()).rows[2]).toEqual(row);
+  s.invalidate('src/preset.ts');
+  expect(changed).toHaveBeenCalledWith(expect.objectContaining({ [row.footprint]: '' }));
+  expect(keys(s)).toHaveLength(2);
+  expect(capture).not.toHaveBeenCalled();
+  s.close();
+});

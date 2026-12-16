@@ -49,15 +49,28 @@ export class AssetCache {
 // pinned entry cannot be evicted, including while two mounts briefly overlap.
 // In-flight decodes and idle returns all draw from the same pixel budget.
 export class DecodedImages {
-  private images = new Map<string, { image: HTMLImageElement; bytes: number; users: number }>();
+  private images = new Map<string, { image: HTMLImageElement; bytes: number; users: number; overview: boolean }>();
   private used = 0;
   constructor(private readonly limit: number) {}
   reserve(bytes: number) {
-    for (const [key, entry] of this.images) {
-      if (this.used + bytes <= this.limit) break;
-      if (!entry.users) this.remove(key);
+    if (this.used + bytes > this.limit) {
+      // Evict detail levels before the smallest projection of each render.
+      // Keep LRU order within each class. A failed reservation must not
+      // destroy the only warm overview while current images are pinned.
+      let needed = this.used + bytes - this.limit;
+      const victims: string[] = [];
+      for (const overview of [false, true]) {
+        for (const [key, entry] of this.images) {
+          if (needed <= 0) break;
+          if (!entry.users && entry.overview === overview) {
+            victims.push(key);
+            needed -= entry.bytes;
+          }
+        }
+      }
+      if (needed > 0) return false;
+      for (const key of victims) this.remove(key);
     }
-    if (this.used + bytes > this.limit) return false;
     this.used += bytes;
     return true;
   }
@@ -82,13 +95,13 @@ export class DecodedImages {
     entry.users++;
     return entry.image.src;
   }
-  store(key: string, image: HTMLImageElement, bytes: number) {
+  store(key: string, image: HTMLImageElement, bytes: number, overview = false) {
     const existing = this.acquire(key);
     if (existing) {
       this.discard(bytes, image.src);
       return existing;
     }
-    this.images.set(key, { image, bytes, users: 1 });
+    this.images.set(key, { image, bytes, users: 1, overview });
     return image.src;
   }
   release(key: string) {
