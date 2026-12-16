@@ -215,6 +215,9 @@ export function useOverview() {
 export function overviewFrame(src: string, width: number) {
   if (index && unchanged()) return matchingFootprint(index.rows, location.origin, src, width);
 }
+export function regionalOverview() {
+  return index?.largeDecodedCache === true && index.regionalDetail === true;
+}
 type Photo = {
   row: Row;
   level: Level;

@@ -26,3 +26,30 @@ it('bounds retained area even with free slots and ignores unavailable dimensions
   rememberPaused(canvas, vi.fn(), 13_000_000);
   expect(oldest.mock.calls).toEqual([[true], [false]]);
 });
+
+it('keeps image-less pauses when zoom requires a measured document for every signed sibling', () => {
+  const canvas = { ownerDocument: {} } as Element;
+  const ordinary = Array.from({ length: 6 }, () => vi.fn());
+  for (const lease of ordinary) rememberPaused(canvas, lease, 2_000_000);
+  const sizes = [4, 9, 12, 4, 9, 11, 4, 8, 7, 10, 4, 7, 10];
+  const details = sizes.map(() => vi.fn());
+  const dispose = details.map((lease, i) => rememberPaused(canvas, lease, sizes[i]! * 1_000_000, true));
+  for (const lease of [...ordinary, ...details]) expect(lease.mock.calls).toEqual([[true]]);
+  // An older canvas and an active canvas share the same detail allowance.
+  rememberPaused({ ownerDocument: canvas.ownerDocument } as Element, vi.fn(), 4_000_000, true);
+  expect(details[0]!.mock.calls).toEqual([[true], [false]]);
+  for (const stop of dispose) stop?.();
+  for (const lease of details) expect(lease.mock.calls).toEqual([[true], [false]]);
+  for (const lease of ordinary) expect(lease.mock.calls).toEqual([[true]]);
+});
+
+it('bounds regional leases even for tiny frames and rejects oversized documents', () => {
+  const canvas = { ownerDocument: {} } as Element;
+  const oldest = vi.fn(),
+    refused = vi.fn();
+  rememberPaused(canvas, oldest, 1, true);
+  rememberPaused(canvas, refused, 97 * 1024 * 1024, true);
+  expect(refused).not.toHaveBeenCalled();
+  for (let i = 0; i < 14; i++) rememberPaused(canvas, vi.fn(), 1, true);
+  expect(oldest.mock.calls).toEqual([[true], [false]]);
+});

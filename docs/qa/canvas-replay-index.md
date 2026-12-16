@@ -27,6 +27,25 @@ node scripts/verify-collection-reversal.mjs "$PORT" "$A" "$B" "$C"
 
 Repeat the burst for light and dark at both 0.523 and 0.26. Run the non-burst control without `PAN_VERIFY_RETURN` or `PAN_VERIFY_BURST`. These probes sample browser state. Pair them with the checklist’s independent first-paint filmstrip, input and presentation timestamps. Two round trips to B cannot stand in for a five-collection return.
 
+### PAN-04 and LIVE-01
+
+Use a disposable copy of the actual Landing Pages manager, its local signed regional provider and the verified Brave executable. The script opens a fresh offscreen browser at 1680 × 1030 with DPR 2. It blocks external requests and review writes. Set `OUT` to an existing private directory outside the checkout. The evidence includes story pixels. Use a new directory per run.
+
+```sh
+verify_colab_visual() {
+  EVIDENCE="$OUT/$1-$2-$4" node scripts/verify-visual-continuity.mjs "$PORT" "$@"
+}
+verify_colab_visual mixed 7166 .523 light
+verify_colab_visual mixed 990 .94 dark
+verify_colab_visual cold 316 .87 dark
+verify_colab_visual fixed 428 .26 light
+verify_colab_visual live 7166 .60 light
+verify_colab_visual live 7166 .60 dark
+verify_colab_visual photo 7166 .26 dark
+```
+
+The seed determines burst sizes, cadence and pointer positions. The camera determines the edge stopping step. `report.json` records exact inputs, transforms, observable frame eligibility, image keys, strip dimensions, decode/revoke times, placeholder ownership, document IDs, wheel timing and a JS heap sample. `pixels.json` links each crop to its JPEG number and stamped preview sample. Inspect the first bad JPEG and both neighbors. The stamp distinguishes inactive collections and tracks the final camera after an animation callback. This fixture's gray and ContextScreen white checks sample interior pixels. Review narrow slivers, white story backgrounds, other collections, actual display cadence and physical gestures separately. Use the fixed-zoom probe above for native strip coverage. In the 19-item pressure case compare retained documents and CSS area as well as decoded images. CSS area and JS heap do not measure total renderer memory.
+
 ## Evidence map
 
 The stage observations refer to the isolated **c2ff2cd** stage reviewed here. This is a partial audit, with no release sign-off. “Open” means no matching proof in the reviewed receipts. The mechanical column uses suffixes of `scripts/check-collection-*.mjs`, names of standalone probes above or unit test filenames. The final column describes required additional evidence. Keep the complete criteria in the checklist.
@@ -40,6 +59,7 @@ The stage observations refer to the isolated **c2ff2cd** stage reviewed here. Th
 | PAN-01  | burst, gestures                                    | Partial, 45 re-entries per theme at 0.523                  | Match every prior paint to first re-entry in both directions, all 19, both paths                                                  |
 | PAN-02  | burst, strip-window.test.ts, paused-return.test.ts | Open for controlled boundaries                             | Step over each band and retention edge, then reverse with delayed admission and pressure                                          |
 | PAN-03  | gestures, live-zoom                                | Open for physical input                                    | Trace actual trackpad and drag, frame intervals, response, document starts and cancellation                                       |
+| PAN-04 | verify-visual-continuity.mjs mixed, cold, fixed | Run for each candidate | Review seeded first failures and compare physical trackpad motion |
 | PIX-01  | burst, photo-density.test.ts                       | Partial, regional zoom and scroll captures                 | Compare center and both edge crops at exact DPR, including 200 CSS px at 2×                                                       |
 | PIX-02  | strip-window.test.ts, asset-cache.test.ts          | Partial, layered image dimensions                          | Verify visible source coverage, strip joins and delayed, failed and reversed upgrades at each boundary                            |
 | PIX-03  | signature.test.ts, globals.test.ts                 | **Failed** PIX-03-MEDIA below                              | Change one identity input at a time including revision, verify rejection, replacement and recovery                                |
@@ -54,6 +74,7 @@ The stage observations refer to the isolated **c2ff2cd** stage reviewed here. Th
 | RET-03  | reversal                                           | Partial, interrupted routes sampled                        | Verify actual click spacing and cancellation phase, late B, same-target repeat and all input recipients                           |
 | RET-04  | frame-links, return                                | Partial, one Back/Forward trace                            | Separate story return, native history, reload, reduced motion and dark full-surround capture                                      |
 | RET-05  | paused, live-inspect, inspect                      | Open                                                       | Separate frozen comment and explicit Live below, serialize boots, cancel, refresh and trigger targeted and unknown HMR            |
+| LIVE-01 | verify-visual-continuity.mjs live, photo | Run for each candidate | Inspect each handoff and use the real child after the click |
 | RET-06  | guidance, tour                                     | Open                                                       | Time the five real stops, skip, reverse, pin landing and thread identity                                                          |
 | KEY-01  | title-inspection, inspect, live-inspect            | Open                                                       | Run both title I paths below, then verify Tab, other shortcuts and editor ownership after reversal                                |
 | KEY-02  | select, canvas-width, canvas-height                | Open                                                       | Repeat grip, Escape and blank click, inspect cursor and edge hits on a small control                                              |

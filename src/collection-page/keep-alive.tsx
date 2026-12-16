@@ -421,7 +421,7 @@ function olderPauses(pages: Map<string, Host>, previous?: Host) {
   let slots = 12;
   let pixels = 24 * 1024 * 1024;
   for (const page of [...pages.values()].reverse()) {
-    if (keep.size === 3 || !slots) break;
+    if (keep.size === 3) break;
     if (page === previous || page.slot || protect(page) || !page.container.hasAttribute(PARKED_ATTRIBUTE)) continue;
     const frames = page.container.querySelectorAll<HTMLIFrameElement>(
       ':is([data-colab-paused-return], [data-colab-item][data-selected]) [data-story-frame-status="ready"]:not([data-story-frame-live]) iframe[data-story-frame-iframe]',
@@ -429,16 +429,21 @@ function olderPauses(pages: Map<string, Host>, previous?: Host) {
     // Preserve a selection made while its document was still queued,
     // without starting new work on the parked page.
     if (!frames.length && !page.container.querySelector('[data-colab-item][data-selected]')) continue;
-    if (frames.length > slots) continue;
+    // Regional detail leases are already bounded across this document,
+    // including the active page. Count only the ordinary return budget.
+    let ordinary = 0;
     const ids = new Set<string>();
     let area = 0;
     for (const frame of frames) {
       const id = frame.closest<HTMLElement>('[data-colab-item]')?.dataset.colabItem;
       if (id) ids.add(id);
-      area += frame.clientWidth * frame.clientHeight || Infinity;
+      if (!frame.closest('[data-colab-paused-return="detail"]')) {
+        ordinary++;
+        area += frame.clientWidth * frame.clientHeight || Infinity;
+      }
     }
-    if (ids.size !== frames.length || area > pixels) continue;
-    slots -= ids.size;
+    if (ids.size !== frames.length || ordinary > slots || area > pixels) continue;
+    slots -= ordinary;
     pixels -= area;
     keep.add(page);
     if (page.retained?.size === ids.size && [...ids].every((id) => page.retained?.has(id))) continue;
