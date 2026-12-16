@@ -120,7 +120,7 @@ function geometry(page) {
     const offButton = (button) => (button ? button.disabled || button.getAttribute('aria-disabled') === 'true' : null);
     const sidebar = doc.querySelector('[data-colab-thread-sidebar]');
     const pane = doc.querySelector('[data-colab-thread-messages]');
-    const bodies = [...doc.querySelectorAll('[data-colab-message] p')];
+    const bodies = [...doc.querySelectorAll('[data-colab-message] p, [data-colab-thread] [data-colab-thread-excerpt]')];
     const popover = doc.querySelector('[data-colab-popover]');
     const composer = doc.querySelector('[data-colab-composer="thread"]');
     const reply = doc.querySelector('[data-colab-composer="reply"]');
@@ -142,8 +142,8 @@ function geometry(page) {
         sideways: pane.scrollWidth - pane.clientWidth,
       },
       latest: box(doc.querySelector('[data-colab-message]:last-child > div')),
-      resolve: box(doc.querySelector('[data-colab-thread-status-toggle]')),
-      back: box(doc.querySelector('[data-colab-thread-back]')),
+      resolve: box(doc.querySelector('[data-colab-thread] [data-colab-thread-status-toggle]')),
+      collapse: box(doc.querySelector('[data-colab-thread-row][aria-expanded="true"]')),
       replyBox: box(doc.querySelector('[data-colab-reply-box]')),
       replyField: field(reply),
       replyButton: box(doc.querySelector('[data-colab-submit="reply"]')),
@@ -194,8 +194,8 @@ async function writeInto(locator, text) {
 }
 
 async function openThread(page, preview, id) {
-  if (await preview.locator('[data-colab-thread-back]').count())
-    await preview.locator('[data-colab-thread-back]').click();
+  if (await preview.locator('[data-colab-thread-row][aria-expanded="true"]').count())
+    await preview.locator('[data-colab-thread-row][aria-expanded="true"]').click();
   await preview.locator('[data-colab-thread-filter="all"]').click();
   await preview.locator(`[data-colab-thread-row="${id}"]`).click();
   await page.waitForFunction(
@@ -215,8 +215,8 @@ async function checkView(page, preview, view, scheme) {
   if (view !== 'grid') await arrangeStories(page, view);
 
   // The list: rows of long first messages are cut after two lines.
-  if (await preview.locator('[data-colab-thread-back]').count())
-    await preview.locator('[data-colab-thread-back]').click();
+  if (await preview.locator('[data-colab-thread-row][aria-expanded="true"]').count())
+    await preview.locator('[data-colab-thread-row][aria-expanded="true"]').click();
   await preview.locator('[data-colab-thread-filter="all"]').click();
   await page.waitForTimeout(150);
   let geo = await geometry(page);
@@ -236,8 +236,8 @@ async function checkView(page, preview, view, scheme) {
     longRows,
   );
   check(
-    `${tag}: the sidebar is 320px wide and the page does not scroll`,
-    Math.round(geo.sidebar.width) === 320 && !geo.pageScrolls,
+    `${tag}: the sidebar is 360px wide and the page does not scroll`,
+    Math.round(geo.sidebar.width) === 360 && !geo.pageScrolls,
     {
       sidebar: geo.sidebar,
       pageScrolls: geo.pageScrolls,
@@ -262,8 +262,8 @@ async function checkView(page, preview, view, scheme) {
       { latest: geo.latest, pane: geo.pane.box },
     );
     check(
-      `${tag}: with a long ${who} thread, Resolve, back and the reply box are in view`,
-      [geo.resolve, geo.back, geo.replyBox, geo.replyButton, geo.replyField.box].every(
+      `${tag}: with a long ${who} thread, Resolve, collapse and the reply box are in view`,
+      [geo.resolve, geo.collapse, geo.replyBox, geo.replyButton, geo.replyField.box].every(
         (b) => inside(b, geo.sidebar) && inside(b, geo.view),
       ),
       { resolve: geo.resolve, replyBox: geo.replyBox, sidebar: geo.sidebar },
@@ -272,7 +272,7 @@ async function checkView(page, preview, view, scheme) {
       `${tag}: a long ${who} message keeps its line breaks and widens nothing`,
       geo.bodies.length >= 2 &&
         geo.bodies.every((b) => b.paragraphs === 7 && b.whiteSpace === 'pre-wrap' && b.overflow <= 0) &&
-        Math.round(geo.sidebar.width) === 320 &&
+        Math.round(geo.sidebar.width) === 360 &&
         geo.sidebarScrollWidth <= 0 &&
         !geo.pageScrolls,
       { bodies: geo.bodies, sidebar: geo.sidebar.width, pageScrolls: geo.pageScrolls },
@@ -289,7 +289,7 @@ async function checkView(page, preview, view, scheme) {
         (b) =>
           b.overflow <= 0 && b.box.height > 60 && b.box.left >= geo.sidebar.left && b.box.right <= geo.sidebar.right,
       ) &&
-      Math.round(geo.sidebar.width) === 320 &&
+      Math.round(geo.sidebar.width) === 360 &&
       geo.sidebarScrollWidth <= 0 &&
       geo.pane.sideways <= 0 &&
       !geo.pageScrolls,
@@ -318,7 +318,7 @@ async function checkView(page, preview, view, scheme) {
   geo = await geometry(page);
   check(
     `${tag}: a URL in the reply box wraps; the box keeps its width`,
-    Math.abs(geo.replyField.box.width - (geo.replyBox.width - 20)) <= 2 && !geo.pageScrolls,
+    Math.abs(geo.replyField.box.width - (geo.replyBox.width - 66)) <= 2 && !geo.pageScrolls,
     { field: geo.replyField.box, replyBox: geo.replyBox },
   );
   await reply.fill('');

@@ -122,7 +122,7 @@ const clamp = (value, min, max) => Math.min(Math.max(value, min), Math.max(min, 
  * would put over its element goes below the element's bottom-right corner when it fits there
  * (else it stays).
  */
-export function expectedPin(point, body, zoom = 1, element) {
+function anchorBox(point, body, zoom = 1, element) {
   const size = PIN * zoom;
   const inside = (left, top) => ({
     left: clamp(left, body.left, body.right - size),
@@ -143,12 +143,22 @@ export function expectedPin(point, body, zoom = 1, element) {
   return covers(below) ? box : below;
 }
 
+/** A posted pin has a 20×24 screen-pixel footprint, centered over the saved point. */
+export function expectedPin(point, body, zoom = 1, element) {
+  const box = anchorBox(point, body, zoom, element);
+  const below = element && Math.abs(box.top - element.bottom) < 0.01;
+  return {
+    left: clamp(below ? element.right - 20 : point.x - 10, body.left, body.right - 20),
+    top: clamp(below ? element.bottom : point.y - 24, body.top, body.bottom - 24),
+  };
+}
+
 /** Whether a pin is where `expectedPin` says, to within `tolerance` px. */
 export function pinAt(pin, expected, tolerance = 1.5) {
   return !!pin && Math.abs(pin.left - expected.left) <= tolerance && Math.abs(pin.top - expected.top) <= tolerance;
 }
 
-/** The pin of an element thread should sit on the element's top-right corner; pins scale with the canvas zoom. */
+/** The pin of an element thread should sit on the element's top-right corner; the tip tracks the canvas zoom. */
 export async function elementPinCheck(page, threadId, itemId, find) {
   const [pin] = await pins(page, threadId);
   const geo = await storyElement(page, itemId, find);

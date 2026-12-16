@@ -44,6 +44,7 @@ interface NonModalPopoverProps {
   clip?: Element | null;
   /** Escape was pressed in it, or a press landed outside it and its anchor (`target`). */
   onClose: (reason: CloseReason, target?: Element) => void;
+  discussion?: boolean;
   children?: ReactNode;
 }
 
@@ -60,7 +61,18 @@ export function popoverPosition(
   return { left, top };
 }
 
-export function NonModalPopover({ anchor, ariaLabel, clip, onClose, children }: NonModalPopoverProps) {
+/** Keep the review rail free and choose the first side with room for the pinned discussion. */
+export function discussionPosition(a: DOMRect, box: DOMRect, right: number, bottom: number) {
+  const x = Math.max(12, Math.min(a.left, right - box.width));
+  const y = Math.max(12, Math.min(a.top, bottom - box.height));
+  if (a.right + 24 + box.width <= right) return { left: a.right + 24, top: Math.max(12, y - 14) };
+  if (a.left >= box.width + 24) return { left: a.left - box.width - 12, top: y };
+  if (a.bottom + 12 + box.height <= bottom) return { left: x, top: a.bottom + 12 };
+  if (a.top >= box.height + 24) return { left: x, top: a.top - box.height - 12 };
+  return { left: a.left > right - a.right ? 12 : Math.max(12, right - box.width), top: y };
+}
+
+export function NonModalPopover({ anchor, ariaLabel, clip, onClose, discussion, children }: NonModalPopoverProps) {
   const box = useRef<HTMLDivElement>(null);
   const latestClose = useRef(onClose);
   latestClose.current = onClose;
@@ -75,11 +87,19 @@ export function NonModalPopover({ anchor, ariaLabel, clip, onClose, children }: 
     const place = () => {
       frame = 0;
       const a = anchor.getBoundingClientRect();
-      const b = element.getBoundingClientRect();
+
       const view = { width: doc.documentElement.clientWidth, height: doc.documentElement.clientHeight };
-      const { left, top } = popoverPosition(a, b, view);
-      element.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
       const area = clip?.getBoundingClientRect();
+      if (discussion)
+        element.style.setProperty(
+          '--discussion-width',
+          Math.max(0, Math.min(view.width - 24, (area?.right ?? view.width) - 20)) + 'px',
+        );
+      const b = element.getBoundingClientRect();
+      const { left, top } = discussion
+        ? discussionPosition(a, b, Math.min(view.width - 12, (area?.right ?? view.width) - 8), view.height - 12)
+        : popoverPosition(a, b, view);
+      element.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
       // At review zoom the element can be visible with only the edge of
       // its pin onscreen. Let the composer follow that visible portion.
       const outside =
@@ -96,6 +116,10 @@ export function NonModalPopover({ anchor, ariaLabel, clip, onClose, children }: 
     const observer = new ResizeObserver(schedule);
     observer.observe(element);
     observer.observe(anchor);
+    if (clip) observer.observe(clip);
+    // A live element can move inside its iframe without resizing the marker.
+    const changes = new MutationObserver(schedule);
+    changes.observe(anchor, { attributes: true, attributeFilter: ['style'] });
     // On scroll or a canvas pan or zoom, at once: it is never a frame behind its pin (and never
     // hidden after its pin came back into view, which matters to whoever focuses something inside it
     // right after scrolling or panning).
@@ -108,12 +132,13 @@ export function NonModalPopover({ anchor, ariaLabel, clip, onClose, children }: 
     win.addEventListener('resize', schedule);
     return () => {
       if (frame) win.cancelAnimationFrame(frame);
+      changes.disconnect();
       observer.disconnect();
       doc.removeEventListener('scroll', onScroll, true);
       doc.removeEventListener(CANVAS_MOVED_EVENT, onScroll, true);
       win.removeEventListener('resize', schedule);
     };
-  });
+  }, [anchor, doc, clip, discussion]);
 
   // A press outside: the press goes on to its target; the owner decides what closes.
   useEffect(() => {
@@ -150,9 +175,13 @@ export function NonModalPopover({ anchor, ariaLabel, clip, onClose, children }: 
         anchor.focus({ preventScroll: true });
       }}
     >
-      <Popover hasChrome padding={0}>
-        {children}
-      </Popover>
+      {discussion ? (
+        children
+      ) : (
+        <Popover hasChrome padding={0}>
+          {children}
+        </Popover>
+      )}
     </Positioner>,
     anchor.closest('[data-colab-kept]') ?? doc.body,
   );

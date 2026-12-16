@@ -253,20 +253,35 @@ export const Populated: Story = {
     await userEvent.click(light!.querySelector<HTMLElement>('[data-colab-thread-row="t-logout"]')!);
     await expect(args.onJump).toHaveBeenCalledWith('t-logout');
     await waitFor(() => expect(light!.querySelectorAll('[data-colab-message]')).toHaveLength(3));
-    // The pressed row is gone: focus moves to the conversation, so Escape reaches the sidebar.
-    await waitFor(() => expect(sidebar.getByRole('region', { name: 'Messages' })).toHaveFocus());
+    const row = light!.querySelector<HTMLElement>('[data-colab-thread-row="t-logout"]')!;
+    await expect(row).toHaveFocus();
+    await expect(row).toHaveAttribute('aria-expanded', 'true');
+    await expect(light!.querySelectorAll('[data-colab-thread-row]')).toHaveLength(4);
+    await userEvent.type(sidebar.getByRole('textbox'), 'Keep jk');
+    await userEvent.click(sidebar.getByRole('button', { name: 'Next comment' }));
+    const last = light!.querySelector('[data-colab-thread-row="t-removed"]');
+    await expect(last).toHaveFocus();
+    await expect(row).toHaveAttribute('aria-expanded', 'false');
+    await expect(sidebar.getByRole('textbox')).toHaveValue('');
+    await userEvent.keyboard('j');
+    await expect(last).toHaveFocus();
+    await userEvent.keyboard('k');
+    await expect(row).toHaveFocus();
+    await expect(sidebar.getByRole('textbox')).toHaveValue('Keep jk');
     await userEvent.keyboard('{Escape}');
-    await waitFor(() => expect(light!.querySelector('[data-colab-thread]')).toBeNull());
-    await expect(args.onClose).toHaveBeenCalled();
-    // Back in the list, focus is on the thread's row again.
-    await waitFor(() => expect(light!.querySelector('[data-colab-thread-row="t-logout"]')).toHaveFocus());
-    // The same with the Back button.
+    await expect(row).toHaveFocus();
+    await expect(row).toHaveAttribute('aria-expanded', 'false');
     await userEvent.keyboard('{Enter}');
-    await waitFor(() => expect(sidebar.getByRole('region', { name: 'Messages' })).toHaveFocus());
-    await userEvent.click(sidebar.getByRole('button', { name: 'All threads' }));
-    await waitFor(() => expect(light!.querySelector('[data-colab-thread-row="t-logout"]')).toHaveFocus());
+    await expect(sidebar.getByRole('textbox')).toHaveValue('Keep jk');
+    await userEvent.click(row);
+    await expect(row).toHaveAttribute('aria-expanded', 'false');
+    await expect(args.onReply).not.toHaveBeenCalled();
+    await expect(args.onResolve).not.toHaveBeenCalled();
   },
 };
+
+export const InlineThreads: Story = {};
+export const ReadOnly: Story = { args: { readOnly: true, openId: 't-logout' } };
 
 /** A conversation open, with Resolve, the agent's messages set apart, and the reply box. */
 export const Conversation: Story = { args: { openId: 't-logout' } };

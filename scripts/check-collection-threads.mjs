@@ -526,23 +526,16 @@ try {
     );
     const colours = await page.evaluate(() => {
       const doc = document.querySelector('#storybook-preview-iframe').contentDocument;
-      const style = (el) => getComputedStyle(el);
-      const agent = doc.querySelector('[data-colab-thread] [data-colab-message][data-author="agent"]');
-      const user = doc.querySelector('[data-colab-thread] [data-colab-message][data-author="user"]');
-      return {
-        agent: [style(agent).backgroundColor, style(agent).borderLeftColor],
-        user: [style(user).backgroundColor, style(user).borderLeftColor],
-      };
+      const agent = doc.querySelector('[data-colab-thread] [data-avatar="agent"]');
+      const user = doc.querySelector('[data-colab-thread] [data-avatar="user"]');
+      return { agent: getComputedStyle(agent).backgroundColor, user: getComputedStyle(user).backgroundColor };
     });
-    check(
-      'agent messages look different from yours',
-      colours.agent[0] !== colours.user[0] && colours.agent[1] !== colours.user[1],
-      colours,
-    );
+    check('agent avatars look different from yours', colours.agent !== colours.user, colours);
   }
   await page.keyboard.press('Escape');
   await waitForOpen(page, null).catch(() => undefined);
-  if ((await openThreadId(page)) !== null) await preview.locator('[data-colab-thread-back]').click();
+  if ((await openThreadId(page)) !== null)
+    await preview.locator('[data-colab-thread-row][aria-expanded="true"]').click();
   {
     const started = Date.now();
     editFile((collection) =>
@@ -570,23 +563,21 @@ try {
   // ---- Resolve and reopen -------------------------------------------------------------------------------
   await row(FAR.id).click();
   await waitForOpen(page, FAR.id);
-  await preview.locator('[data-colab-thread-status-toggle="resolve"]').click();
-  await preview.locator('[data-colab-thread-status-toggle="reopen"]').waitFor({ timeout: 5000 });
+  await preview.locator('[data-colab-thread] [data-colab-thread-status-toggle="resolve"]').click();
+  await row(FAR.id).waitFor({ state: 'detached', timeout: 5000 });
   check(
     'Resolve saves the thread as resolved',
     readCollection().threads.find((t) => t.id === FAR.id).status === 'resolved',
   );
-  await preview.locator('[data-colab-thread-back]').click();
   await waitForOpen(page, null);
   check('a resolved thread leaves the Open filter', !(await rowIds(page)).includes(FAR.id));
   await filter('resolved').click();
   check('and is under Resolved', (await rowIds(page)).includes(FAR.id));
   await row(FAR.id).click();
   await waitForOpen(page, FAR.id);
-  await preview.locator('[data-colab-thread-status-toggle="reopen"]').click();
-  await preview.locator('[data-colab-thread-status-toggle="resolve"]').waitFor({ timeout: 5000 });
+  await preview.locator('[data-colab-thread] [data-colab-thread-status-toggle="reopen"]').click();
+  await row(FAR.id).waitFor({ state: 'detached', timeout: 5000 });
   check('Reopen saves the thread as open', readCollection().threads.find((t) => t.id === FAR.id).status === 'open');
-  await preview.locator('[data-colab-thread-back]').click();
   await filter('open').click();
 
   // ---- A pin opens its thread in the sidebar ---------------------------------------------------------

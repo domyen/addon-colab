@@ -621,10 +621,13 @@ try {
   const opened = await sidebarState();
   check(
     'a row in the sidebar opens its thread with one click, and the draft is still there',
-    opened.view === 'conversation' && opened.draftPin && readCollection().threads.length === threadsBefore,
+    opened.view === 'list' &&
+      (await preview.locator('[data-colab-thread="thread-unique"]').count()) === 1 &&
+      opened.draftPin &&
+      readCollection().threads.length === threadsBefore,
     opened,
   );
-  await preview.locator('[data-colab-thread-back]').click();
+  await preview.locator('[data-colab-thread-row][aria-expanded="true"]').click();
   await preview.locator('[data-colab-draft-pin]').click();
   await composer.waitFor({ timeout: 5000 });
   check(

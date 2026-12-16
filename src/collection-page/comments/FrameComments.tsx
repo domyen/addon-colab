@@ -16,14 +16,14 @@
  *   sidebar and the rest of the page stay usable while it is open. Pressing a thread's pin opens
  *   the thread in the sidebar (`ThreadSidebar`); the open thread's pin is marked. When the sidebar
  *   or J/K asks for it (`reveal`) the frame scrolls its element into
- *   view inside the story, and the pin is focused (`data-colab-pin-focused`) and flashes. A thread on
+ *   view inside the story, and the pin is focused (`data-colab-pin-focused`) with its element highlighted. A thread on
  *   the story as a whole is not marked: the story itself is what is shown.
  * Pins appear once the story has rendered; an unloaded frame shows its count in its header
  * (`ThreadCount`).
  */
 import React, { memo, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 
-import { CommentIcon, UserIcon } from '@storybook/icons';
+import { CommentIcon } from '@storybook/icons';
 import { keyframes, styled } from 'storybook/theming/emotion';
 
 import { describeTarget, stackIndexes } from './comment-pins';
@@ -62,7 +62,8 @@ import {
   wheelScroller,
 } from './story-dom';
 import { type CloseReason, NonModalPopover } from './NonModalPopover';
-import { AuthorIcon, Composer, ComposerCard, Muted, authorLabel } from './thread-ui';
+import { Avatar } from './ThreadRow';
+import { Composer, ComposerCard, Muted, authorLabel } from './thread-ui';
 import { type Draft, type ThreadState, isTyping } from './use-threads';
 
 /** What frames call back with; one stable object (a ref), so frames only re-render for their own threads. */
@@ -83,6 +84,7 @@ export type FrameCommentActions = Pick<
   revealed: (n: number, target?: { pin: Rect; element: Rect }) => void;
   /** A pin was pressed: open its thread (in the sidebar). */
   openThread: (threadId: string) => void;
+  setThreadPin?: (pin: HTMLButtonElement | null) => void;
   pressPreview?: (id: string, toggle: boolean, inspect: boolean, frozen?: boolean) => void;
   exitInspection?: () => void;
 };
@@ -123,6 +125,8 @@ interface ShownPin {
   left: number;
   top: number;
   state: PinState;
+  rect?: Rect;
+  below?: boolean;
   /** A detached selector-only pin whose selector matches this many elements (so it is on none). */
   matches?: number;
 }
@@ -198,59 +202,51 @@ const HighlightLabel = styled.span(({ theme }) => ({
   '[data-label-inside] > &': { bottom: 'auto', top: 0, marginBottom: 0, borderRadius: '0 0 3px 0' },
 }));
 
-const PinButton = styled.button(({ theme }) => ({
-  zIndex: 4,
+// Use the existing measured anchor and stacking offsets. The tip, not the avatar, is the pivot.
+function PinShape() {
+  return (
+    <svg width="20" height="24" viewBox="0 0 20 24" aria-hidden>
+      <path d="M10 23.3 3.3 16.7a9.5 9.5 0 1 1 13.4 0Z" />
+    </svg>
+  );
+}
+const Marker = styled.button({
   position: 'absolute',
-  boxSizing: 'border-box',
-  width: PIN_SIZE,
-  height: PIN_SIZE,
+  pointerEvents: 'auto',
+  zIndex: 4,
+  width: 20,
+  height: 24,
   padding: 0,
   margin: 0,
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  // A speech bubble whose bottom-left corner is the anchored point.
-  borderRadius: '50% 50% 50% 2px',
-  border: `2px solid ${theme.background.content}`,
-  boxShadow: '0 1px 4px rgba(0, 0, 0, 0.25)',
+  border: 0,
+  background: 'transparent',
   cursor: 'pointer',
-  pointerEvents: 'auto',
-  color: theme.color.lightest,
-  background: theme.color.secondary,
-  fontFamily: theme.typography.fonts.base,
-  '&[data-author="agent"]': { background: theme.color.purple },
-  '&[data-state="detached"]': { borderStyle: 'dashed', borderColor: theme.color.warning },
-  '&[data-state="hidden"]': { opacity: 0.55 },
-  '&[data-open]': { outline: `2px solid ${theme.color.secondary}`, outlineOffset: 2, zIndex: 5 },
-  '&[data-colab-tour-active]': {
-    outline: '4px solid #087bea',
-    outlineOffset: '4px',
-    boxShadow: '0 0 0 14px #087bea3d',
+  color: '#5c6570',
+  transformOrigin: '10px 24px',
+  transform: 'scale(var(--colab-unzoom, 1))',
+  '& > span': { position: 'absolute', left: 2, top: 2, transition: 'translate 120ms' },
+  '& > svg': {
+    position: 'absolute',
+    inset: 0,
+    fill: 'white',
+    stroke: 'currentColor',
+    filter: 'drop-shadow(0 1px 1.5px #0002)',
+    overflow: 'visible',
+    transition: 'translate 120ms, fill 120ms, stroke 120ms',
   },
-  '&[data-colab-pin-focused]': { boxShadow: `0 0 0 6px ${theme.color.secondary}40, 0 1px 4px rgba(0, 0, 0, 0.25)` },
-  '&[data-flash]': { animation: `${pulse} 0.6s ease-out 2` },
-  '@media (prefers-reduced-motion: reduce)': { '&[data-flash]': { animation: 'none' } },
-  '&:focus-visible': { outline: `2px solid ${theme.color.secondary}`, outlineOffset: 2 },
-  '& svg': { width: 14, height: 14, display: 'block' },
-}));
-
-const ReplyCount = styled.span(({ theme }) => ({
-  position: 'absolute',
-  top: -6,
-  right: -6,
-  minWidth: 16,
-  height: 16,
-  padding: '0 4px',
-  boxSizing: 'border-box',
-  borderRadius: 8,
-  fontSize: 10,
-  lineHeight: '16px',
-  fontWeight: 700,
-  textAlign: 'center',
-  color: theme.color.defaultText,
-  background: theme.background.content,
-  boxShadow: `0 0 0 1px ${theme.appBorderColor}`,
-}));
+  '&:hover, &:focus-visible, &[data-open]': { zIndex: 5, '& > *': { translate: '0 -2px' } },
+  '&:focus-visible': { outline: 'none', '& > svg': { stroke: '#0069e0', strokeWidth: 2 } },
+  '&[data-open] > svg': { fill: '#0069e0', stroke: '#0069e0' },
+  '&[data-colab-draft-pin] > svg': { fill: '#0069e0', stroke: 'white' },
+  '&[data-flash]': { borderRadius: '50%', animation: `${pulse} 0.6s ease-out 2` },
+  '&[data-state="hidden"]': { opacity: 0.55 },
+  '&[data-state="detached"] > svg': { strokeDasharray: '3 2' },
+  '&[data-colab-tour-active]': { outline: '4px solid #087bea', outlineOffset: 4 },
+  '@media (prefers-reduced-motion: reduce)': {
+    '& > *': { transition: 'none' },
+    '&[data-flash]': { animation: 'none' },
+  },
+});
 
 const CountBadge = styled.span(({ theme }) => ({
   display: 'inline-flex',
@@ -448,6 +444,11 @@ function samePins(a: readonly ShownPin[], b: readonly ShownPin[]): boolean {
         pin.id === other.id &&
         pin.state === other.state &&
         pin.matches === other.matches &&
+        pin.below === other.below &&
+        pin.rect?.width === other.rect?.width &&
+        pin.rect?.height === other.rect?.height &&
+        pin.rect?.top === other.rect?.top &&
+        pin.rect?.left === other.rect?.left &&
         Math.abs(pin.left - other.left) < 0.5 &&
         Math.abs(pin.top - other.top) < 0.5
       );
@@ -489,6 +490,8 @@ export const FrameComments = memo(function FrameComments({
   const changed = useFrameThrottle(bump);
   const [pins, setPins] = useState<readonly ShownPin[]>([]);
   const [hover, setHover] = useState<HoverBox | null>(null);
+  const [hoveredPin, setHoveredPin] = useState<string | null>(null);
+  const [focusedPin, setFocusedPin] = useState<string | null>(null);
   const [composerOpen, setComposerOpen] = useState(true);
   const ready = status.kind === 'ready' && !!iframe;
   const pending = useRef<ImageDraft | null>(null);
@@ -562,8 +565,10 @@ export const FrameComments = memo(function FrameComments({
       const shift = (stacks.get(id) ?? 0) * STACK_STEP;
       return {
         id,
-        left: Math.min(box.left + shift, Math.max(0, size.width - PIN_SIZE)),
-        top: box.top,
+        left: placement.point.x + shift,
+        top: placement.state === 'detached' ? 0 : placement.point.y,
+        rect: placement.rect,
+        below: !!placement.rect && Math.abs(box.top - placement.rect.top - placement.rect.height) < 0.01,
         state:
           placement.state === 'detached'
             ? 'detached'
@@ -1026,7 +1031,10 @@ export const FrameComments = memo(function FrameComments({
   }, [layer, mode, iframe]);
 
   // Only an explicit jump moves the canvas. The pin can move continuously in a live story.
-  const [flash, setFlash] = useState<string | null>(null);
+  const setActivePin = useCallback(
+    (node: HTMLButtonElement | null) => actions.current?.setThreadPin?.(node),
+    [actions],
+  );
   const [focused, setFocused] = useState<string | null>(null);
   useEffect(() => {
     if (focused && focused !== openId) setFocused(null);
@@ -1053,7 +1061,7 @@ export const FrameComments = memo(function FrameComments({
         anchor.type === 'element' && pin.dataset.state === 'attached'
           ? placeAnchor(anchor, iframe, layer)?.element
           : undefined;
-      setFlash(anchor.type === 'story' ? null : openId);
+
       setFocused(anchor.type === 'story' ? null : openId);
       if (!element) return actions.current?.revealed(reveal);
       const measure = measureFrame(iframe, layer);
@@ -1071,11 +1079,6 @@ export const FrameComments = memo(function FrameComments({
     });
     return () => cancelAnimationFrame(frame);
   }, [reveal, openId, layer, ready, placed, anchor, iframe, actions]);
-  useEffect(() => {
-    if (!flash) return;
-    const timer = setTimeout(() => setFlash(null), 1300);
-    return () => clearTimeout(timer);
-  }, [flash]);
 
   const threadById = new Map(shown.map((thread) => [thread.id, thread]));
   const highlightLabelInside = hover ? hover.top < 20 : false;
@@ -1134,12 +1137,15 @@ export const FrameComments = memo(function FrameComments({
         </Highlight>
       )}
       {pins.map((pin) => {
-        const style = { left: pin.left, top: pin.top };
+        const style = {
+          left: `calc(clamp(10px * var(--colab-unzoom,1), ${pin.left}px - ${pin.below ? 10 : 0}px * var(--colab-unzoom,1), 100% - 10px * var(--colab-unzoom,1)) - 10px)`,
+          top: `calc(clamp(24px * var(--colab-unzoom,1), ${pin.below && pin.rect ? pin.rect.top + pin.rect.height : pin.top}px + ${pin.below ? 24 : 0}px * var(--colab-unzoom,1), 100%) - 24px)`,
+        };
         if (pin.id === DRAFT_PIN) {
           if (!draft) return null;
           return (
             <React.Fragment key={pin.id}>
-              <PinButton
+              <Marker
                 ref={setDraftPin}
                 type="button"
                 aria-label={`New thread on ${draft.label}`}
@@ -1155,8 +1161,8 @@ export const FrameComments = memo(function FrameComments({
                   setComposerOpen((open) => !open);
                 }}
               >
-                <UserIcon aria-hidden />
-              </PinButton>
+                <PinShape />
+              </Marker>
               {composerOpen && draftPin && (
                 <NonModalPopover
                   anchor={draftPin}
@@ -1192,37 +1198,55 @@ export const FrameComments = memo(function FrameComments({
         const thread = threadById.get(pin.id);
         if (!thread) return null;
         const isOpen = openId === thread.id;
+        const highlight = pin.state === 'attached' && (isOpen || hoveredPin === thread.id || focusedPin === thread.id);
         return (
-          <PinButton
-            key={pin.id}
-            type="button"
-            aria-label={pinLabel(thread, storyName, pin.state, pin.matches)}
-            aria-pressed={isOpen}
-            title={
-              pin.state === 'detached'
-                ? pin.matches
-                  ? `Its selector matches ${pin.matches} elements: shown on its story`
-                  : 'Its element is gone: shown on its story'
-                : pin.state === 'hidden'
-                  ? 'Its element is scrolled out of view'
-                  : undefined
-            }
-            data-colab-pin={thread.id}
-            data-author={thread.author}
-            data-state={pin.state}
-            data-matches={pin.matches}
-            data-open={isOpen ? '' : undefined}
-            data-colab-pin-focused={isOpen && focused === thread.id ? '' : undefined}
-            data-flash={flash === thread.id ? '' : undefined}
-            style={style}
-            onClick={(event) => {
-              event.stopPropagation();
-              actions.current?.openThread(thread.id);
-            }}
-          >
-            <AuthorIcon author={thread.author} />
-            {thread.replies.length > 0 && <ReplyCount aria-hidden>{thread.replies.length}</ReplyCount>}
-          </PinButton>
+          <React.Fragment key={pin.id}>
+            {highlight && pin.rect && (
+              <Highlight
+                data-colab-pin-area={thread.id}
+                style={{
+                  ...pin.rect,
+                  outline: 'calc(1.5px * var(--colab-unzoom,1)) solid #0069e0',
+                  background: 'rgba(0,105,224,.06)',
+                }}
+              />
+            )}
+            <Marker
+              ref={isOpen ? setActivePin : undefined}
+              aria-haspopup="dialog"
+              aria-expanded={isOpen}
+              type="button"
+              aria-label={pinLabel(thread, storyName, pin.state, pin.matches)}
+              aria-pressed={isOpen}
+              title={
+                pin.state === 'detached'
+                  ? pin.matches
+                    ? `Its selector matches ${pin.matches} elements: shown on its story`
+                    : 'Its element is gone: shown on its story'
+                  : pin.state === 'hidden'
+                    ? 'Its element is scrolled out of view'
+                    : undefined
+              }
+              data-colab-pin={thread.id}
+              data-author={thread.author}
+              data-state={pin.state}
+              data-matches={pin.matches}
+              data-open={isOpen ? '' : undefined}
+              data-colab-pin-focused={isOpen && focused === thread.id ? '' : undefined}
+              onMouseEnter={() => setHoveredPin(thread.id)}
+              onMouseLeave={() => setHoveredPin(null)}
+              onFocus={() => setFocusedPin(thread.id)}
+              onBlur={() => setFocusedPin(null)}
+              style={style}
+              onClick={(event) => {
+                event.stopPropagation();
+                actions.current?.openThread(thread.id);
+              }}
+            >
+              <PinShape />
+              <Avatar author={thread.author} />
+            </Marker>
+          </React.Fragment>
         );
       })}
     </Layer>
