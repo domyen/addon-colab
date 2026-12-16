@@ -1,0 +1,281 @@
+/* global createImageBitmap, OffscreenCanvas, Blob, atob, console, window, top, sessionStorage, URL, fetch, navigator, performance, DOMMatrix, location, devicePixelRatio, requestAnimationFrame, cancelAnimationFrame */
+// Opt-in acceptance check against a disposable 19-frame, single-row collection.
+// CHROME=<Chromium executable> node scripts/verify-overview-pan.mjs <loopback port> <collection id>
+// Requires a matching light, 2x overview provider with native 26% levels, including a 768px frame.
+// Observations are browser rAF samples, not physical input or display latency.
+import assert from 'node:assert/strict';
+import process from 'node:process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright-core';
+
+const [, , port, id] = process.argv;
+assert.ok(/^\d+$/.test(port) && +port >= 1024 && +port <= 65535 && id && /^[\w-]+$/.test(id));
+const origin = 'http://127.0.0.1:' + port;
+const zoom = 0.26;
+const browser = await chromium.launch({
+  executablePath: process.env.CHROME,
+  args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+});
+try {
+  const page = await browser.newPage({
+    viewport: { width: 2100, height: 1280 },
+    deviceScaleFactor: 2,
+    colorScheme: 'light',
+    reducedMotion: 'no-preference',
+    serviceWorkers: 'block',
+  });
+  await page.route('**/*', (r) => (new URL(r.request().url()).origin === origin ? r.continue() : r.abort()));
+  await page.addInitScript(
+    ({ id, zoom }) => {
+      if (window === top)
+        sessionStorage.setItem('addon-colab/canvas-viewport/' + id, JSON.stringify({ x: 45, y: 40, zoom }));
+    },
+    { id, zoom },
+  );
+  const activity = {};
+  const assets = [];
+  page.on('response', (r) => {
+    if (r.url() === origin + '/__colab_fit') {
+      const type = r.request().headers()['x-colab-fit'] === 'manifest' ? 'manifest' : 'asset';
+      if (type === 'asset' && r.ok()) assets.push(r.request().headers()['x-colab-fit']);
+      const key = type + ' ' + r.status();
+      activity[key] = (activity[key] || 0) + 1;
+    }
+  });
+  const manifest = page.waitForResponse(
+    (r) => r.url() === origin + '/__colab_fit' && r.request().headers()['x-colab-fit'] === 'manifest',
+  );
+  await page.goto(origin + '/?path=/story/colab-collection-' + id + '--collection', { waitUntil: 'domcontentloaded' });
+  await manifest;
+  const index = await page.evaluate(
+    async () =>
+      await (
+        await fetch('/__colab_fit', {
+          method: 'POST',
+          headers: { 'x-colab-fit': 'manifest' },
+          credentials: 'omit',
+          mode: 'same-origin',
+          redirect: 'error',
+        })
+      ).json(),
+  );
+  assert.ok(
+    index.dpr === 2 &&
+      !index.motion &&
+      index.scheme === 'light' &&
+      index.agent === (await page.evaluate(() => navigator.userAgent)),
+  );
+  const canvas = page
+    .frameLocator('#storybook-preview-iframe')
+    .locator('[data-colab-kept]:not([inert]) [data-colab-canvas]');
+  await canvas.locator('[data-colab-item]').nth(18).waitFor({ state: 'attached' });
+
+  const startTime = await page.evaluate(() => performance.timeOrigin);
+  const probe = await canvas.evaluateHandle(
+    (root, { rows, zoom, startTime }) => {
+      const visible = (el) => el?.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+      const items = [...root.querySelectorAll('[data-colab-item]')];
+      if (items.length !== 19) throw Error('Expected 19 frames');
+      const stats = items.map(() => ({ visits: 0, sharp: false, previous: false, gaps: 0, soft: 0, warmSoft: 0 }));
+      // A coarse photo is sharp only where its signed native strips jointly cover the visible slice.
+      function stripCoverage(body, band, clip, need) {
+        const region = body.getBoundingClientRect();
+        let y = Math.max(clip.top, region.top);
+        const until = Math.min(clip.bottom, region.bottom);
+        for (const img of body.querySelectorAll('img[data-colab-native-strip]')) {
+          const rect = img.getBoundingClientRect();
+          const strip = band.strips.find((t) => t.y === Number(img.dataset.colabNativeStrip));
+          if (
+            !strip ||
+            !visible(img) ||
+            !img.complete ||
+            img.naturalWidth !== strip.cols ||
+            img.naturalHeight !== strip.rows ||
+            strip.cols < need ||
+            rect.top > y + 0.25 ||
+            rect.left > region.left + 0.25 ||
+            rect.right < region.right - 0.25
+          )
+            continue;
+          y = Math.max(y, rect.bottom);
+        }
+        return y >= until - 0.25;
+      }
+      let frame,
+        samples = 0,
+        invalid = 0,
+        firstSampleMs,
+        reason;
+      function sample() {
+        const clip = root.getBoundingClientRect();
+        const scale = new DOMMatrix(root.querySelector('[data-view=canvas]').style.transform).a;
+        if (!root.isConnected || !visible(root) || Math.abs(zoom - scale) > 0.0001) {
+          invalid++;
+          reason ??= 'canvas or zoom';
+        }
+        samples++;
+        items.forEach((tile, i) => {
+          const body = tile.querySelector('[data-status]');
+          if (!body) {
+            invalid++;
+            reason ??= 'missing frame';
+            return;
+          }
+          const box = body.getBoundingClientRect();
+          if (
+            Math.min(box.right, clip.right) - Math.max(box.left, clip.left) < 2 ||
+            Math.min(box.bottom, clip.bottom) - Math.max(box.top, clip.top) < 2
+          )
+            return;
+          const s = stats[i];
+          s.visits++;
+          const image = body.querySelector('img[data-colab-photo],img[data-colab-retiring-photo]');
+          const child = body.querySelector('iframe[data-story-frame-open]');
+          const real =
+            visible(child) &&
+            body.dataset.status === 'ready' &&
+            child.contentDocument?.querySelector('#storybook-root>*');
+          const photo = visible(image) && image.complete && image.naturalWidth;
+          const now = Math.round(performance.timeOrigin + performance.now() - startTime);
+          if (real || photo) firstSampleMs ??= now;
+          if (!real && !photo && s.previous) s.gaps++;
+          if (real || photo) s.previous = true;
+          if (real) {
+            s.real = true;
+            return;
+          }
+          if (!photo) return;
+          const row = rows.find((r) => r.levels.some((l) => l.key === image.dataset.colabAsset));
+          if (
+            !row ||
+            new URL(row.path, location.origin).searchParams.get('id') !== tile.dataset.colabItemStory ||
+            row.width !== body.clientWidth
+          ) {
+            invalid++;
+            reason ??= 'unknown signed frame';
+            return;
+          }
+          if (!row.levels.some((l) => l.zoom >= zoom) && !(row.band?.zoom >= zoom)) return;
+          const need = Math.ceil(body.clientWidth * scale * devicePixelRatio - 0.01);
+          s.firstPhotoMs ??= now;
+          s.need = need;
+          const native = photo >= need && photo >= image.getBoundingClientRect().width * devicePixelRatio - 0.01;
+          if (row.band)
+            s.maxStrips = Math.max(s.maxStrips ?? 0, body.querySelectorAll('img[data-colab-native-strip]').length);
+          const strips = row.band && stripCoverage(body, row.band, clip, need);
+          if (strips) s.stripPixels = row.band.cols;
+          if (native || strips) {
+            s.sharp = true;
+            s.firstSharpMs ??= now;
+          } else {
+            s.soft++;
+            if (s.sharp) s.warmSoft++;
+            s.minimum = Math.min(s.minimum ?? Infinity, photo);
+          }
+        });
+        frame = requestAnimationFrame(sample);
+      }
+      frame = requestAnimationFrame(sample);
+      return {
+        edges() {
+          const clip = root.getBoundingClientRect();
+          const boxes = items.map((t) => t.querySelector('[data-status]').getBoundingClientRect());
+          return {
+            left: Math.min(...boxes.map((b) => b.left)) - clip.left,
+            right: Math.max(...boxes.map((b) => b.right)) - clip.right,
+          };
+        },
+        stop() {
+          cancelAnimationFrame(frame);
+          return { samples, invalid, reason, firstSampleMs, stats };
+        },
+      };
+    },
+    { rows: index.rows, zoom, startTime },
+  );
+
+  const cdp = await page.context().newCDPSession(page);
+  const b = await canvas.boundingBox();
+  const edges = () => probe.evaluate((p) => p.edges());
+  try {
+    await canvas.locator('img[data-colab-photo]').first().waitFor({ timeout: 6500 });
+  } catch (e) {
+    console.error(activity);
+    throw e;
+  }
+  // An upper bound on actual first content. Inspect an interior crop of
+  // the first photo in memory only, without saving the test site's pixels.
+  const first = await canvas.locator('img[data-colab-photo]').first().boundingBox();
+  const clip = { x: first.x + 4, y: first.y + 4, width: first.width - 8, height: Math.min(350, first.height - 8) };
+  const pixels = await page.screenshot({ clip });
+  const capturedMs = await page.evaluate(() => Math.round(performance.now()));
+  const painted = await page.evaluate(async (bytes) => {
+    const img = await createImageBitmap(
+      new Blob([Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))], { type: 'image/png' }),
+    );
+    const ctx = new OffscreenCanvas(img.width, img.height).getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    img.close();
+    const data = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height).data;
+    return new Set(new Uint32Array(data.buffer)).size > 32;
+  }, pixels.toString('base64'));
+  assert.ok(painted, 'The first decoded photo still showed a flat surface');
+  await delay(1800);
+  const initial = await edges();
+  const initialAssets = assets.slice();
+  const served = (uris) =>
+    index.rows
+      .flatMap((row) => [...row.levels, ...(row.band?.strips ?? [])])
+      .filter((level) => uris.includes(level.key))
+      .map((l) => [l.cols, l.rows]);
+  assert.ok(initial.left >= 0 && initial.left < 100 && initial.right > 0);
+  const endpoints = [];
+  for (const side of ['right', 'left']) {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const e = await edges();
+      if (side === 'right' ? e.right <= 0 : e.left >= 0 && e.left <= initial.left + 40) break;
+      const dx = side === 'right' ? e.right + (attempt ? 96 : 200) : e.left - initial.left;
+      const steps = Math.ceil(Math.abs(dx) / 96);
+      for (let i = 0; i < steps; i++) {
+        const t = performance.now();
+        await cdp.send('Input.dispatchMouseEvent', {
+          type: 'mouseWheel',
+          x: b.x + (attempt ? 24 : b.width * 0.55),
+          y: b.y + (attempt ? 16 : b.height * 0.22),
+          deltaX: dx / steps,
+          deltaY: 0,
+        });
+        await delay(Math.max(0, 12 - (performance.now() - t)));
+      }
+      await delay(70);
+    }
+    const e = await edges();
+    endpoints.push(e);
+    assert.ok(
+      side === 'right' ? e.right <= 2 && e.right > -b.width : e.left >= 0 && e.left <= initial.left + 40,
+      'Missed ' + side + ' endpoint',
+    );
+    await delay(side === 'right' ? 1800 : 1200);
+  }
+  const result = await probe.evaluate((p) => p.stop());
+  const { invalid, stats } = result;
+  console.log(
+    JSON.stringify({ capturedMs, activity, startedWith: served(initialAssets), initial, endpoints, ...result }),
+  );
+  assert.equal(invalid, 0, 'The canvas, signature or zoom changed');
+  assert.ok(
+    stats.every((s) => s.visits),
+    'Some frames never crossed the viewport',
+  );
+  assert.ok(
+    stats.some((s) => s.need === 400 && s.sharp),
+    'Missing the native 200 CSS px at 2x control',
+  );
+  assert.ok(
+    !stats.some((s) => s.warmSoft || (s.need && !s.sharp)),
+    'A signed image stayed soft or lost previously visible detail',
+  );
+  assert.ok(!stats.some((s) => s.gaps), 'Previously visible content disappeared');
+} finally {
+  await browser.close();
+}
