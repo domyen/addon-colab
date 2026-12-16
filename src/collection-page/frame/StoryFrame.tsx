@@ -286,7 +286,7 @@ export function StoryFrame({
   // A Live document or an active draft must survive a pan outside the canvas.
   const eligible = visible || (started && (classic || live || activeComment || inspecting));
   const near = liveOnly
-    ? live && load.key === key && load.status.kind === 'ready'
+    ? (live || activeComment) && load.key === key && load.status.kind === 'ready'
     : slot
       ? !live && slot.itemId === itemId && slot.storyId === storyId
       : (eligible && (!parkOverview || readyForTour || live) && (!photo || photo.wake)) || touring || keep;

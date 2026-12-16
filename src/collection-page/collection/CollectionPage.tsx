@@ -476,6 +476,7 @@ const CollectionItem = memo(function CollectionItem({
     <Item
       ref={ref}
       data-colab-item={item.id}
+      data-colab-has-draft={draft?.text.trim() ? '' : undefined}
       data-colab-item-story={item.storyId}
       data-moving={moving ? '' : undefined}
       data-read-only={readOnly ? '' : undefined}

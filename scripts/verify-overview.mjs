@@ -216,6 +216,24 @@ try {
     { timeout: 4000 },
   );
   assert.equal(await visit('one'), key);
+  // A collapsed composer still owns a draft. Leave two canvases between
+  // visits so retaining only the previous root cannot hide a lost draft.
+  await root.focus();
+  await page.keyboard.press('c');
+  await root.locator('[data-colab-comment-surface]').click({ timeout: 4000 });
+  const composer = page.frameLocator('#storybook-preview-iframe').locator('[data-colab-draft] textarea');
+  await composer.fill('Local draft', { timeout: 8000 });
+  await page.keyboard.press('Escape');
+  for (const id of ['two', 'three', 'one']) {
+    await switchTo(id);
+    await page
+      .frameLocator('#storybook-preview-iframe')
+      .locator('[data-colab-kept="' + id + '"]:not([inert]) [data-colab-canvas]')
+      .waitFor({ timeout: 5000 });
+  }
+  await root.locator('[data-colab-draft-pin]').click({ timeout: 6000 });
+  assert.equal(await composer.inputValue({ timeout: 3000 }), 'Local draft');
+  assert.equal(await visit('one'), key);
   appendFileSync(file('src/stories/button.css'), '\n/* test revision */\n');
   await photo.waitFor({ state: 'detached', timeout: 8000 });
   await iframe.waitFor({ state: 'visible', timeout: 8000 });

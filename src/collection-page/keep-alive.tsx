@@ -124,9 +124,11 @@ export const TourSlot = React.createContext<Slot | undefined>(undefined);
 // frozen frames. An open Live document belongs to the user.
 export const LiveOnly = React.createContext(false);
 function protect(host: Host) {
+  // Closing a composer keeps its draft, even if the pin is temporarily
+  // unmounted. Protect the owning React state across further evictions.
   return (
     !!document.querySelector('meta[name="colab-park-live"]') &&
-    !!host.container.querySelector('[data-story-frame-live], [data-colab-draft]')
+    !!host.container.querySelector('[data-story-frame-live], [data-colab-draft], [data-colab-has-draft]')
   );
 }
 function render(host: Host) {
