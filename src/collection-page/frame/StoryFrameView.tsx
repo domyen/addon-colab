@@ -67,6 +67,10 @@ interface StoryFrameViewProps {
   headerActions?: ReactNode;
   /** Drawn over the body, above the story and its status messages. */
   overview?: boolean;
+  /** A passive, exact-geometry fill while this canvas story has no usable pixels. */
+  placeholder?: boolean;
+  /** Collection metadata can show playback and Open before the preview is painted. */
+  stableChrome?: boolean;
   overlay?: ReactNode;
   /** The iframe, while there is one. */
   children?: ReactNode;
@@ -98,6 +102,7 @@ const Root = styled.article(({ theme }) => ({
   color: theme.color.defaultText,
   '&[data-story-frame-selected]': { outline: `2px solid ${theme.color.secondary}`, outlineOffset: 4 },
   '&[data-story-frame-selected] [data-story-frame-title]': { color: theme.color.secondary },
+  '& [data-story-frame-live-toggle][aria-disabled="true"]': { opacity: 0.5 },
   // Hidden, not removed: still in the tab order, and focusing one shows them all.
   [`&[data-story-frame-controls="hover"] ${HOVER_ONLY}`]: { opacity: 0, transition: 'opacity 120ms ease-out' },
   [[
@@ -172,6 +177,7 @@ const Body = styled.div(({ theme }) => ({
   // Stories render on the preview's background (white unless a story sets one), as in Storybook's Canvas tab.
   background: theme.background.preview ?? '#ffffff',
   '&[data-status="idle"], &[data-status="queued"], &[data-fitted]': { background: theme.background.app },
+  '&[data-placeholder]': { background: 'transparent', borderColor: 'transparent' },
   '&[data-status="loading"] iframe': { visibility: 'hidden' },
   '& iframe': { display: 'block', border: 0, width: '100%', height: '100%', background: 'transparent' },
 }));
@@ -184,6 +190,14 @@ const Stage = styled.div(({ theme }) => ({
   transformOrigin: '0 0',
   // Fitted into a larger body: the story's own area keeps the preview background, the rest is the app's.
   '&[data-fitted]': { background: theme.background.preview ?? '#ffffff' },
+}));
+
+const NeutralPlaceholder = styled.div(({ theme }) => ({
+  position: 'absolute',
+  inset: 0,
+  background: theme.background.app,
+  backgroundColor: `color-mix(in srgb, ${theme.background.app} 86%, ${theme.color.defaultText})`,
+  pointerEvents: 'none',
 }));
 
 const Overlay = styled.div(({ theme }) => ({
@@ -296,6 +310,8 @@ export function StoryFrameView({
   fit,
   headerActions,
   overview,
+  placeholder,
+  stableChrome,
   overlay,
   children,
 }: StoryFrameViewProps) {
@@ -306,7 +322,15 @@ export function StoryFrameView({
   const bodyBoxHeight = fit ? fit.height : Math.round(bodyHeight * scale);
   const stageLeft = fit ? Math.max(0, Math.round((fit.width - width * drawScale) / 2)) : 0;
   const liveAction = live ? 'Pause' : 'Live';
-  const liveHint = live ? 'Pause this preview' : 'Interact with this story instead of inspecting elements';
+  const liveUnavailable =
+    !!stableChrome &&
+    !live &&
+    (status.kind === 'error' || status.kind === 'missing' || (!overview && status.kind !== 'ready'));
+  const liveHint = liveUnavailable
+    ? 'Playback is unavailable until the preview is ready'
+    : live
+      ? 'Pause this preview'
+      : 'Interact with this story instead of inspecting elements';
   const liveStatus = live
     ? inspecting
       ? 'Preview is playing. Escape exits inspection.'
@@ -376,8 +400,11 @@ export function StoryFrameView({
               tooltip={liveHint}
               data-story-frame-live-toggle=""
               // Keep Pause in reach whenever the preview is running.
-              {...(live ? {} : hoverOnly)}
-              onClick={() => onLiveChange(!live)}
+              {...(live || stableChrome ? {} : hoverOnly)}
+              aria-disabled={liveUnavailable || undefined}
+              onClick={() => {
+                if (!liveUnavailable) onLiveChange(!live);
+              }}
             >
               {live ? <PauseIcon /> : <PlayIcon />}
               <LiveLabel>
@@ -394,7 +421,7 @@ export function StoryFrameView({
               ariaLabel={`Open ${fullTitle} in Storybook`}
               tooltip="Open in Storybook"
               data-story-frame-open-button=""
-              {...(controls === 'hover' ? { 'data-story-frame-hover-only': 'collapse' } : {})}
+              {...(controls === 'hover' && !stableChrome ? { 'data-story-frame-hover-only': 'collapse' } : {})}
               onClick={() => onOpenStory(storyId)}
             >
               <ShareAltIcon />
@@ -416,6 +443,7 @@ export function StoryFrameView({
       )}
       <Body
         data-status={status.kind}
+        data-placeholder={placeholder ? '' : undefined}
         data-fitted={fit ? '' : undefined}
         style={{ width: bodyWidth, height: bodyBoxHeight }}
       >
@@ -428,9 +456,12 @@ export function StoryFrameView({
             transform: drawScale === 1 ? undefined : `scale(${drawScale})`,
           }}
         >
+          {placeholder && <NeutralPlaceholder aria-hidden="true" data-colab-neutral-rectangle="" />}
           {children}
         </Stage>
-        {!overview && <StatusOverlay status={status} storyId={storyId} onRemove={onRemove} onRetry={onRetry} />}
+        {!overview && !placeholder && (!stableChrome || status.kind === 'error' || status.kind === 'missing') && (
+          <StatusOverlay status={status} storyId={storyId} onRemove={onRemove} onRetry={onRetry} />
+        )}
         {overlay}
       </Body>
     </Root>

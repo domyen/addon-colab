@@ -544,7 +544,13 @@ export function StoryFrame({
     if (outgoing && !prior) outgoing.done();
   }, [outgoing, prior]);
   const layer = overview ?? prior?.photo;
-  const renderKey = overlay && overviewFrame(frozenSrc, width)?.levels[0]?.key;
+  const signedGeometry = itemId || overlay ? overviewFrame(frozenSrc, width) : undefined;
+  const renderKey = overlay && signedGeometry?.levels[0]?.key;
+  // A declared height, this exact document's last measurement, or compatible signed
+  // CSS dimensions can stand in for pixels. Never turn a loose viewport estimate into
+  // a rectangle that would promise the wrong size, or cover a usable foreground layer.
+  const exactHeight = height ?? measured ?? signedGeometry?.height;
+  const placeholder = !!itemId && !live && !ready && !failed && !retiring && !layer && exactHeight === bodyHeight;
   useLayoutEffect(() => {
     if (!near || failed || scroll.current?.storyId !== storyId) scroll.current = null;
     if (ready && scroll.current && iframeElement?.contentDocument && iframeElement.src === src) {
@@ -563,6 +569,7 @@ export function StoryFrame({
     <div
       ref={rootRef}
       data-colab-in-view={visible ? '' : undefined}
+      data-colab-placeholder={placeholder ? '' : undefined}
       data-colab-paint={prior || retiring ? 'updating' : ready || overview ? 'ready' : failed ? 'error' : 'pending'}
       onFocusCapture={() => setKeyboardFocus(true)}
       onBlurCapture={(event) => {
@@ -593,6 +600,8 @@ export function StoryFrame({
         fit={fit}
         headerActions={headerActions}
         overview={!!layer || !!retiring}
+        placeholder={placeholder}
+        stableChrome={!!itemId}
         overlay={overlay?.({ iframe: ready ? iframeElement : null, status, still: !!overview, renderKey })}
       >
         {layer && <PhotoLayer photo={layer} previous={!!prior} />}

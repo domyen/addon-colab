@@ -206,43 +206,75 @@ const Main = styled.div({
 // It never reads geometry during pan, or rerenders the stories as counts change.
 const Progress = styled.div(({ theme }) => ({
   position: 'absolute',
-  left: '50%',
-  bottom: 16,
-  transform: 'translateX(-50%)',
-  padding: '6px 12px',
-  borderRadius: 16,
+  top: 0,
+  left: 0,
+  right: 0,
+  height: 2,
   pointerEvents: 'none',
   zIndex: 3,
-  fontFamily: theme.typography.fonts.base,
-  fontSize: theme.typography.size.s1,
-  fontVariantNumeric: 'tabular-nums',
-  background: theme.background.content,
-  border: `1px solid ${theme.appBorderColor}`,
-  color: theme.color.defaultText,
-  '&:empty': { display: 'none' },
+  '&[hidden]': { display: 'none' },
+  '& > span': {
+    display: 'block',
+    width: '100%',
+    height: '100%',
+    transformOrigin: 'left center',
+    background: theme.color.secondary,
+  },
 }));
+
+type PreviewCounts = { ready: number; failed: number; total: number };
 
 function CanvasProgress() {
   const ref = useRef<HTMLDivElement>(null);
-  const [text, setText] = useState('');
+  const [counts, setCounts] = useState<PreviewCounts | null>(null);
   useLayoutEffect(() => {
     const page = ref.current?.parentElement;
     if (!page) return;
     let timer: number | undefined;
+    let complete: number | undefined;
     let showing = false;
+    const publish = (next: PreviewCounts) =>
+      setCounts((old) =>
+        old?.total === next.total && old.ready === next.ready && old.failed === next.failed ? old : next,
+      );
+    const cancelComplete = () => {
+      if (complete !== undefined) cancelAnimationFrame(complete);
+      complete = undefined;
+    };
     const update = () => {
-      const frames = page.querySelectorAll('[data-colab-in-view]');
-      const total = frames.length;
-      const pending = Array.from(frames).filter((f) => f.getAttribute('data-colab-paint') === 'pending').length;
-      if (!pending) {
+      const frames = Array.from(page.querySelectorAll('[data-colab-in-view]'));
+      const next = { ready: 0, failed: 0, total: frames.length };
+      for (const frame of frames) {
+        const paint = frame.getAttribute('data-colab-paint');
+        if (paint === 'ready' || paint === 'updating') next.ready++;
+        else if (paint === 'error') next.failed++;
+      }
+      if (next.ready + next.failed >= next.total) {
         window.clearTimeout(timer);
         timer = undefined;
-        showing = false;
-        setText('');
+        if (showing && next.total) {
+          publish(next);
+          // Commit the completed line for one paint before removing it; the
+          // line has no animated transition (including in reduced motion).
+          complete ??= requestAnimationFrame(() => {
+            complete = requestAnimationFrame(() => {
+              complete = undefined;
+              showing = false;
+              setCounts(null);
+            });
+          });
+        } else {
+          cancelComplete();
+          showing = false;
+          setCounts(null);
+        }
       } else if (showing) {
-        setText(`${total - pending} of ${total}`);
+        cancelComplete();
+        publish(next);
       } else if (timer === undefined) {
+        // Instant warm hits should not flash a loader.
         timer = window.setTimeout(() => {
+          timer = undefined;
           showing = true;
           update();
         }, 150);
@@ -250,25 +282,36 @@ function CanvasProgress() {
     };
     const watch = new MutationObserver(update);
     watch.observe(page, {
+      childList: true,
       attributes: true,
       attributeFilter: ['data-colab-in-view', 'data-colab-paint'],
       subtree: true,
     });
-    const surface = page.querySelector('[data-view="canvas"]');
-    if (surface) watch.observe(surface, { childList: true });
     update();
     return () => {
       watch.disconnect();
       window.clearTimeout(timer);
+      cancelComplete();
     };
   }, []);
+  const percent = counts ? (100 * (counts.ready + counts.failed)) / counts.total : 0;
   return (
-    <Progress ref={ref} data-colab-progress="" role="status" aria-live="polite">
-      {text && (
-        <>
-          Loading previews<span aria-hidden> · {text}</span>
-        </>
-      )}
+    <Progress
+      ref={ref}
+      data-colab-progress=""
+      hidden={!counts}
+      role="progressbar"
+      aria-label="Collection preview loading"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.floor(percent)}
+      aria-valuetext={
+        counts
+          ? `${counts.ready} of ${counts.total} previews ready${counts.failed ? `, ${counts.failed} unavailable` : ''}`
+          : undefined
+      }
+    >
+      <span aria-hidden style={{ transform: `scaleX(${percent / 100})` }} />
     </Progress>
   );
 }
@@ -278,15 +321,11 @@ const Item = styled.div(({ theme }) => ({
   position: 'absolute',
   width: 'max-content',
   cursor: 'default',
-  // Keep every measured box in the layout and keyboard order. A pending
-  // passive tile has no pixels to interact with. Reveal its controls on Tab.
-  '[data-colab-progressive] &:has([data-colab-paint="pending"]):not(:focus-within, [data-selected], [data-moving], [data-inspecting], [data-colab-has-draft], :has([data-colab-pin], [data-colab-draft-pin]))':
+  // Titles, notes and controls belong to the collection, not its iframe. Keep
+  // that chrome visible and reserve the body without promising unknown pixels.
+  '[data-colab-progressive] &:has([data-colab-paint="pending"]:not([data-colab-placeholder])):not(:focus-within, [data-selected], [data-moving], [data-inspecting], [data-colab-has-draft], :has([data-colab-pin], [data-colab-draft-pin]))':
     {
-      opacity: 0,
-      pointerEvents: 'none',
-      '& *': { pointerEvents: 'none' },
-      // The shared status replaces dozens of repeated live announcements.
-      '& [data-tone="quiet"]': { display: 'none' },
+      '& [data-status]': { visibility: 'hidden', pointerEvents: 'none' },
     },
   '&:focus-within, &[data-selected]': { zIndex: 1 },
   '&[data-moving]': { zIndex: 2, cursor: 'grabbing' },
@@ -1886,7 +1925,7 @@ function LoadedPage({
           {domOrder.map(renderItem)}
           <SnapGuides guides={drag ? drag.guides : resizeGuides} />
         </CanvasSurface>
-        {progressive && <CanvasProgress />}
+        {items.length > 0 && <CanvasProgress />}
         {commentMode && (
           <ThreadSidebar
             threads={threadState.threads}
