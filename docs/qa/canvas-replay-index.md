@@ -8,6 +8,7 @@ Start in a disposable checkout with dependencies installed, an unused local port
 
 ```sh
 pnpm build
+pnpm check:browser collection-frame-scrollbars
 pnpm check:browser collection-inspect collection-title-inspection collection-comment-handoff collection-viewport-menu
 pnpm check:browser collection-live-inspect
 pnpm test
@@ -42,6 +43,7 @@ The stage observations refer to the isolated **c2ff2cd** stage reviewed here. Th
 | PIX-01  | burst, photo-density.test.ts                       | Partial, regional zoom and scroll captures                 | Compare center and both edge crops at exact DPR, including 200 CSS px at 2×                                                       |
 | PIX-02  | strip-window.test.ts, asset-cache.test.ts          | Partial, layered image dimensions                          | Verify visible source coverage, strip joins and delayed, failed and reversed upgrades at each boundary                            |
 | PIX-03  | signature.test.ts, globals.test.ts                 | **Failed** PIX-03-MEDIA below                              | Change one identity input at a time including revision, verify rejection, replacement and recovery                                |
+| PIX-04  | [frame-scrollbars](../../scripts/check-collection-frame-scrollbars.mjs) | Required on every canvas jank check | Compare the same right-edge crop throughout the [frame scrollbar replay](#pix-04-frame-scrollbars) |
 | PIN-01  | inspect, comment-handoff                           | Open                                                       | Check immediate point, focus, clipping, rejected pick and no unintended Live across all collections                               |
 | PIN-02  | comment-handoff, canvas-comments                   | Open                                                       | Save before and after delayed DOM, check visible acknowledgment and exact normalized pin through hydration                        |
 | PIN-03  | comments-fixes, focus-thread                       | Open                                                       | Release old success and failure after another draft opens, verify recovery and recipient                                          |
@@ -58,6 +60,12 @@ The stage observations refer to the isolated **c2ff2cd** stage reviewed here. Th
 | SIZE-01 | viewport-menu, viewport-reflow, viewports, undo    | Open                                                       | Replay width and return below, then 375/768/1200 with pin, title, camera and undo                                                 |
 
 ## Checks that need separate verdicts
+
+### PIX-04 Frame scrollbars
+
+1. Run `pnpm check:browser collection-frame-scrollbars` on every candidate and jank check. Confirm that a fixed frame reserves a native scrollbar. Default headless settings can hide the defect. The fixture checks 1200 px at 78.5% and DPR 2, 768 px at 100% and DPR 1, and 375 px at 112.5% and DPR 2. Repeat on an overlay-scrollbar profile.
+2. Through the manager, open UI Tests and compare the 1200 px page with Home and UI Review. Start on an available still, cross its detail threshold and inspect the top-right corner by Sign up as the real paused document takes over. Toggle Live, pause, pan away and return. Repeat at tablet and phone widths with a fractional camera origin. Record the entire transition and the bottom edge.
+3. Record frame width, document client and scroll dimensions, final content bottom and any intentional gutter. A plain auto-height page must fill its CSS width and contain the complete last row without an extra track on either axis. Reject even a transient visible strip, size jump or clip. A 15 CSS px gutter appears about 24 physical pixels wide at 78.5% and DPR 2. Check that a fixed frame and its inner panel still scroll to their ends in Live, and that story-defined gutters remain intact.
 
 ### PIX-03-MEDIA
 

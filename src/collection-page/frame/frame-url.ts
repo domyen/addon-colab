@@ -82,7 +82,29 @@ interface ResizableFrame {
 
 /** The preview document, as `measureNaturalStoryHeight` keeps its scroll position. */
 interface ScrollableDocument extends MeasurableDocument {
+  documentElement?: HTMLElement;
   scrollingElement?: { scrollTop: number; scrollLeft: number } | null;
+}
+
+/**
+ * Collapsing an iframe can introduce a classic scrollbar and narrow the story. A responsive
+ * image then gets shorter, so the measured frame can keep that scrollbar indefinitely.
+ * Measure Fit at the width it will have without that temporary gutter. Keep gutters the story
+ * explicitly requests, and leave nested scrollers alone.
+ */
+function autoScrollbarRoot(doc: ScrollableDocument) {
+  const html = doc.documentElement;
+  const view = doc.defaultView;
+  if (!html || !view) return;
+  const css = view.getComputedStyle(html);
+  if (
+    css.scrollbarGutter?.includes('stable') ||
+    css.scrollbarWidth === 'none' ||
+    css.overflowY === 'scroll' ||
+    (css.overflowY === 'visible' && view.getComputedStyle(doc.body).overflowY === 'scroll')
+  )
+    return;
+  return html;
 }
 
 /**
@@ -98,11 +120,16 @@ export function measureNaturalStoryHeight(doc: ScrollableDocument, iframe: Resiz
   const scroller = doc.scrollingElement;
   const scroll = scroller ? { top: scroller.scrollTop, left: scroller.scrollLeft } : null;
   const previous = iframe.style.height;
-  iframe.style.height = '0px';
+  const html = autoScrollbarRoot(doc);
+  const previousStyle = html?.getAttribute('style');
   try {
+    html?.style.setProperty('scrollbar-width', 'none', 'important');
+    iframe.style.height = '0px';
     return measureStoryHeight(doc);
   } finally {
     iframe.style.height = previous;
+    if (previousStyle == null) html?.removeAttribute('style');
+    else html?.setAttribute('style', previousStyle);
     if (scroller && scroll) {
       scroller.scrollTop = scroll.top;
       scroller.scrollLeft = scroll.left;

@@ -7,7 +7,7 @@ A reviewer needs to find a story, scan a row at speed, inspect a detail, leave a
 - **Direct manipulation.** The canvas follows my gesture, stops when I stop and reverses when I reverse. A click acts at the point I chose without a second attempt.
 - **Trust.** Only the surface I’m using receives input. I can tell when my comment is saved, find it again and recover from a failed save.
 
-The [interaction contract](../../CANVAS-INTERACTIONS.md) defines the states. **Run this full gate on every release candidate before tagging or handing it over as fixed.** The release owner records the candidate and signs off the evidence. This is a reviewer procedure. CI, a targeted smoke run or a settled screenshot alone cannot certify it.
+The [interaction contract](../../CANVAS-INTERACTIONS.md) defines the states. **Run this full gate on every release candidate before tagging or handing it over as fixed. Include PIX-04 on every canvas jank check.** The release owner records the candidate and signs off the evidence. This is a reviewer procedure. CI, a targeted smoke run or a settled screenshot alone cannot certify it.
 
 ## Set up the run
 
@@ -62,6 +62,7 @@ Start recording **before** the action and cover first exposure, the entire gestu
 - [ ] **PIX-01 · Retina detail.** At the center and both edges zoom in and out around a known text/control crop. Compare against a sharp reference at the same device scale. Record CSS body size, projected size, actual DPR, source capture dimensions and phase, natural decoded dimensions and displayed crop. Require genuine coverage of `ceil(CSS width × zoom × DPR + dx)` columns and the equivalent rows with dy. At zero phase 200 projected CSS px at 2× need 400 source pixels. Padding, metadata, interpolation or enlarging a smaller source cannot satisfy this. Check small text and edges at 1:1 output pixels.
 - [ ] **PIX-02 · Tier limits and strips.** Inspect below, at and above each available tier. Include 12.5% and 26% where declared. At 26% a 1200 px body needs 624 physical columns at 2× before phase. A 12.5% capture has only 300. Record every strip’s decoded width, height, crop bounds, capture identity and union of coverage across the visible stage. No uncovered row, seam, stale strip or low-resolution base through a sharp band. Above range require a rendered paused iframe. Hold, fail and cancel replacement decode and then iframe rendering separately in both zoom directions. Reject any unstyled intermediate frame. No valid sharp layer may be discarded early.
 - [ ] **PIX-03 · Profile change.** Change DPR or media preference, then width, globals and render revision individually. Match the exact frozen path, browser profile and CSS dimensions. Reject stale replies, ambiguous rows and incompatible signatures. Verify real fallback for rejected assets. Do not substitute another collection’s same-named story. Recheck coordinates after restoring the original profile. Always run [PIX-03-MEDIA](canvas-replay-index.md#pix-03-media) in the same document. Keep the outgoing view coherent and inert until valid replacement paint. On reversal verify signed readmission and reject late work.
+- [ ] **PIX-04 · Intermittent frame scrollbars.** Always run the [scrollbar replay](canvas-replay-index.md#pix-04-frame-scrollbars). Compare adjacent full pages as a still gives way to a paused iframe, then enter Live and pause again. Fail on any unexpected gutter along the right or bottom, width jump, clipping or lost scrolling. Check automatic height, a fixed frame and a nested scrolling panel.
 
 ### 4. Comment, save and reopen
 
@@ -104,6 +105,7 @@ The scripts below are under [scripts](../../scripts). Use a disposable checkout 
 | RET-01–02, RET-04–05 | [Return](../../scripts/check-collection-return.mjs), [frame links](../../scripts/check-collection-frame-links.mjs), [Live inspection](../../scripts/check-collection-live-inspect.mjs), [cache tests](../../src/collection-page/frame/asset-cache.test.ts) | Five-collection return, compact conflict, native navigation, actual first and settled detail, serialized boots and cancellation.                                                                                       |
 | RET-06               | [Guidance](../../scripts/check-collection-guidance.mjs), [tour](../../scripts/check-collection-tour.mjs)                                                                                                                                                   | Five-stop timing, skip and reverse, exact landing and original thread identity.                                                                                                                                        |
 | KEY-01–02, SIZE-01   | [Selection](../../scripts/check-collection-select.mjs), [viewport reflow](../../scripts/check-collection-viewport-reflow.mjs), [geometry](../../scripts/check-collection-frame-geometry.mjs)                                                               | Focus ring, live text entry, responsive controls and body/pin alignment after real camera changes.                                                                                                                     |
+| PIX-04               | [Frame scrollbars](../../scripts/check-collection-frame-scrollbars.mjs)                                                                                                                                                                                    | Capture the entire handoff on real full pages with classic and overlay scrollbars.                                                                                                                                     |
 
 ### Isolate a continuity failure
 
@@ -136,6 +138,7 @@ Use these stable IDs in the release record. Each links a reported user-visible f
 | CL-10 | Clipped or stuck composer, accidental Live, missing posted pin      | PIN-01–05                |
 | CL-11 | Grip steals focus, edge loses click, controls or progress disappear | KEY-01–02, OPEN-02       |
 | CL-12 | Slow or wrong tour stop, deep link, camera or thread                | RET-04, RET-06, PIN-04   |
+| CL-13 | Stray right gutter or scrollbar on some full-page frames            | PIX-04                   |
 
 A headed Brave check at DPR 1 cannot clear CL-06. A separate 988-sample isolated DPR 2 traversal cannot certify CL-05 between samples or CL-06 on a sidebar click. A five-canvas cancellation is different from five completed visits. Keep each result scoped to its own build, gesture and profile.
 
