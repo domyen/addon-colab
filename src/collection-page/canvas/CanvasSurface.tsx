@@ -770,6 +770,11 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
     if (isTyping(event.nativeEvent)) return;
     const target = event.target as Element;
     if (target.closest('[role="slider"], [role="menu"], [role="dialog"]')) return;
+    if (event.key === 'Escape' && target instanceof HTMLElement && target.matches('[data-colab-item-grip]')) {
+      // Release the move button so Space can pan on the next drag. Let selection handle Escape too.
+      target.blur();
+      return;
+    }
     if (target === rootRef.current) {
       const step = event.shiftKey ? KEY_PAN_LARGE : KEY_PAN;
       const pan = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[

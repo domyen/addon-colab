@@ -56,7 +56,8 @@ const Hit = styled.div(({ theme }) => ({
   position: 'absolute',
   top: 0,
   bottom: 0,
-  right: `calc(${-HANDLE / 2}px * var(--colab-unzoom, 1))`,
+  // Keep the full screen-space rail outside the item. Its inner half used to steal Live clicks.
+  left: '100%',
   width: `calc(${HANDLE}px * var(--colab-unzoom, 1))`,
   zIndex: 2,
   cursor: 'ew-resize',
