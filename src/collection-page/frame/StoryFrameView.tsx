@@ -38,6 +38,7 @@ interface StoryFrameViewProps {
   onLiveChange?: (live: boolean) => void;
   onRemove?: () => void;
   onRetry?: () => void;
+  onReloadLive?: () => void;
   /**
    * Opens the story: a plain click on the title instead of following the link or, with `onSelect`, a
    * double click on the title or the header's Open button.
@@ -300,6 +301,7 @@ export function StoryFrameView({
   onLiveChange,
   onRemove,
   onRetry,
+  onReloadLive,
   onOpenStory,
   onSelect,
   selected = false,
@@ -388,6 +390,19 @@ export function StoryFrameView({
         </TitleLink>
         <Actions>
           {headerActions}
+          {onReloadLive && (
+            <Button
+              variant="outline"
+              size="small"
+              padding="small"
+              data-colab-live-refresh=""
+              ariaLabel="Update unconfirmed. Reload Live preview"
+              tooltip="This Live preview may be out of date. Reloading resets the story’s local state."
+              onClick={onReloadLive}
+            >
+              <span role="status">Update unconfirmed · Reload</span>
+            </Button>
+          )}
           {onLiveChange && (
             <Button
               variant="ghost"

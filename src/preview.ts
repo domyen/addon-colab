@@ -8,6 +8,7 @@ import { withCollectionRoute } from './collection-page/decorator';
 import { installCollectionHandoff, trackCollectionRender } from './collection-page/keep-alive';
 import { prepareOverview, expire } from './collection-page/frame/atlas';
 import { refreshFrozenFrames, requestFrozenUpdate, updateGeneration } from './collection-page/frame/frozen-update';
+import { confirmLiveUpdate, expectLiveUpdate } from './collection-page/frame/live-update';
 import { installEntryReady } from './collection-page/entry-ready';
 
 // Collection entries open without Storybook's error page while the preview's map of story files catches
@@ -24,7 +25,9 @@ const install = (channel: unknown) => {
     // A rendered document can miss its socket handshake. The parent
     // receives the same edit even when the child never joined Vite.
     import.meta.hot?.on('vite:beforeUpdate', (payload) => {
-      refreshFrozenFrames(document, updateGeneration(payload));
+      const generation = updateGeneration(payload);
+      expectLiveUpdate(generation);
+      refreshFrozenFrames(document, generation);
     });
     // One subscription, including while the last collection is unmounted.
     (channel as ChannelLike).on('colab:overview-expired', expire);
@@ -50,6 +53,19 @@ if (
     // The parent is replacing this document with a fresh one. Do not let
     // this retiring realm issue an independent location.reload() meanwhile.
     return new Promise<void>((resolve) => window.addEventListener('pagehide', () => resolve(), { once: true }));
+  });
+}
+
+// Native Live updates run in the original document. Acknowledge only
+// after Vite finishes its update, independently of the parent's timing.
+if (
+  import.meta.hot &&
+  typeof window !== 'undefined' &&
+  window.frameElement?.closest('[data-colab-canvas] [data-story-frame-live]') &&
+  document.querySelector('meta[name="colab-fit"]')
+) {
+  import.meta.hot.on('vite:afterUpdate', (payload) => {
+    confirmLiveUpdate(window.frameElement, document, updateGeneration(payload));
   });
 }
 

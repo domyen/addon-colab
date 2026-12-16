@@ -23,6 +23,7 @@ import { type FrameStatus, hasIframe, readPreviewStatus } from './frame-status';
 import { measureNaturalStoryHeight, storyFrameUrl, storyManagerUrl } from './frame-url';
 import { type LoadHandle, type LoadQueue, storyFrameQueue } from './load-queue';
 import { createFrozenUpdateGate, FROZEN_UPDATE } from './frozen-update';
+import { watchLiveUpdates } from './live-update';
 import { rememberPlaybackScroll } from './playback-scroll';
 import { openPausedFrame } from './paused-frame';
 import { overviewFrame, PhotoLayer, usePhoto, useProfileCover } from './atlas';
@@ -541,6 +542,20 @@ export function StoryFrame({
   const titles = storyFrameTitles(storyId, story);
   const bodyHeight = storyBodyHeight(height, measured ?? photo?.height ?? estimatedHeight ?? measurement?.height);
   const ready = status.kind === 'ready';
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  useLayoutEffect(() => {
+    setUnconfirmed(false);
+    if (!ready || !live || !iframeElement || iframeElement.src !== src) return;
+    return watchLiveUpdates(iframeElement, setUnconfirmed);
+  }, [ready, live, iframeElement, src]);
+
+  const reloadLive = () => {
+    const doc = iframeElement?.contentDocument;
+    if (!live || !unconfirmed || !doc || doc.URL !== src) return;
+    scroll.current = { storyId, restore: rememberPlaybackScroll(doc) };
+    retry();
+  };
+
   // Vite hot updates on an already frozen document use the normal queue.
   // Retain its keyed node as a labelled, inert outgoing layer until the
   // replacement has rendered. Never copy pixels, or retain it across a
@@ -639,6 +654,7 @@ export function StoryFrame({
         onLiveChange={toggleLive}
         onRemove={onRemove}
         onRetry={retry}
+        onReloadLive={live && ready && unconfirmed ? reloadLive : undefined}
         onOpenStory={onOpenStory}
         onSelect={onSelect}
         selected={selected}
