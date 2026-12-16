@@ -99,8 +99,11 @@ export function pins(page, threadId) {
     const list = [...doc.querySelectorAll(threadId ? `[data-colab-pin="${threadId}"]` : '[data-colab-pin]')];
     return list.map((pin) => {
       const r = pin.getBoundingClientRect();
+      const tip = new DOMPoint(10, 24).matrixTransform(pin.querySelector('svg').getScreenCTM());
       return {
         id: pin.getAttribute('data-colab-pin'),
+        tipX: o.left + tip.x * zoom,
+        tipY: o.top + tip.y * zoom,
         item: pin.closest('[data-colab-item]')?.getAttribute('data-colab-item'),
         state: pin.getAttribute('data-state'),
         left: o.left + r.left * zoom,
@@ -145,6 +148,7 @@ function anchorBox(point, body, zoom = 1, element) {
 
 /** A posted pin has a 20×24 screen-pixel footprint, centered over the saved point. */
 export function expectedPin(point, body, zoom = 1, element) {
+  if (!element) return { tipX: point.x, tipY: point.y };
   const box = anchorBox(point, body, zoom, element);
   const below = element && Math.abs(box.top - element.bottom) < 0.01;
   return {
@@ -155,15 +159,20 @@ export function expectedPin(point, body, zoom = 1, element) {
 
 /** Whether a pin is where `expectedPin` says, to within `tolerance` px. */
 export function pinAt(pin, expected, tolerance = 1.5) {
+  if (expected.tipX !== undefined)
+    return !!pin && Math.abs(pin.tipX - expected.tipX) < 0.2 && Math.abs(pin.tipY - expected.tipY) < 0.2;
   return !!pin && Math.abs(pin.left - expected.left) <= tolerance && Math.abs(pin.top - expected.top) <= tolerance;
 }
 
-/** The pin of an element thread should sit on the element's top-right corner; the tip tracks the canvas zoom. */
+/** Pointer anchors track the picked fraction. Older anchors keep their corner. */
 export async function elementPinCheck(page, threadId, itemId, find) {
   const [pin] = await pins(page, threadId);
   const geo = await storyElement(page, itemId, find);
   if (!pin || !geo?.element) return { ok: false, pin, geo };
-  const expected = expectedPin({ x: geo.element.right, y: geo.element.top }, geo.body, geo.frame.scale, geo.element);
+  const point = readCollection().threads.find((t) => t.id === threadId)?.anchor.point;
+  const expected = point
+    ? { tipX: geo.element.left + geo.element.width * point.u, tipY: geo.element.top + geo.element.height * point.v }
+    : expectedPin({ x: geo.element.right, y: geo.element.top }, geo.body, geo.frame.scale, geo.element);
   return { ok: pin.state === 'attached' && pinAt(pin, expected), pin, expected, element: geo.element };
 }
 

@@ -120,6 +120,17 @@ describe('validateCollectionFile: valid files', () => {
     expect(validateCollectionFile(collection).ok).toBe(true);
   });
 
+  it('round-trips precise element picks in v3 and rejects invalid fractions', () => {
+    const collection = fixture();
+    const anchor = collection.threads[0]!.anchor;
+    if (anchor.type !== 'element') throw new Error('fixture thread 0 should be an element thread');
+    expect(anchor.point).toBeUndefined();
+    anchor.point = { u: 0, v: 1, x: 34.125, y: 80.75 };
+    expect(expectCollection(JSON.parse(serializeCollectionFile(collection)))).toEqual(collection);
+    anchor.point.u = 1.01;
+    expect(validateCollectionFile(collection).ok).toBe(false);
+  });
+
   it('accepts anchors to items that were removed', () => {
     const collection = fixture();
     collection.items = [];

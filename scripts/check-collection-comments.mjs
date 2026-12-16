@@ -2,8 +2,7 @@
 // - comment mode from the toolbar and with C, left with Escape;
 // - Grid (frozen frames, full size on the canvas, at different viewports): the highlight sits on the element
 //   under the pointer, a press opens the composer, and the thread saved has the 0.1.0 target (story
-//   id, title, story file, selector, HTML, text, role, name); its pin sits on the element's
-//   top-right corner;
+//   id, title, story file, selector, HTML, text, role, name); its pin stays where pressed;
 // - a tall story is drawn at its full height on the canvas: it never scrolls inside its frame;
 // - a press on a story's empty area starts a thread on the whole story, pinned where it was pressed;
 // - every pin stays on its element after arranging as Rows and Columns (stories moved, a custom
@@ -76,11 +75,7 @@ async function allPinsInPlace(label, threads) {
     if (find) {
       if (find.row) await deleteOf(find.row);
       const result = await elementPinCheck(page, id, item, find.row ? MARKED : find);
-      check(
-        `${label}: the pin of ${find.text ?? find.selector} is on its element's top-right corner`,
-        result.ok,
-        result,
-      );
+      check(`${label}: the pin of ${find.text ?? find.selector} tracks the picked point`, result.ok, result);
     } else {
       const [pin] = await pins(page, id);
       const geo = await storyElement(page, item);
@@ -308,13 +303,17 @@ try {
   await action('only-d');
   await waitForPinState(page, t6.thread.id, 'detached').catch(() => undefined);
   const detached = (await pins(page, t6.thread.id))[0];
-  const rowsBody = (await storyElement(page, 'item-3')).body;
+  const { frame, body } = await storyElement(page, 'item-3');
+  const pointC = t6.thread.anchor.point;
+  const fallback = {
+    tipX: frame.left + (pointC.x - frame.scrollX) * frame.scale,
+    // When filtering shortens the story below the picked point, keep it at the nearest edge.
+    tipY: Math.min(body.bottom, frame.top + (pointC.y - frame.scrollY) * frame.scale),
+  };
   check(
-    'filtered to Row D, the pin is detached (never on Row D’s Delete) and sits in the frame’s corner',
-    detached?.state === 'detached' &&
-      Math.abs(detached.left - rowsBody.left) <= 1.5 &&
-      Math.abs(detached.top - rowsBody.top) <= 1.5,
-    { detached, rowsBody },
+    'filtered to Row D, the detached pin stays at its original story point',
+    detached?.state === 'detached' && pinAt(detached, fallback),
+    { detached, fallback },
   );
   check('a detached pin says so', /element is gone/.test(detached?.label ?? ''), detached?.label);
   await action('reset');
@@ -323,9 +322,9 @@ try {
   check('reset, the pin is back on Row C’s Delete', (await elementPinCheck(page, t6.thread.id, 'item-3', MARKED)).ok);
 
   // ---- Reading a thread from its pin -----------------------------------------------------------
+  if (!(await commentMode(page))) await preview.locator('[data-colab-comments-toggle]').click();
   await showItem(page, 'item-0');
-  const [p1] = await pins(page, t1.thread.id);
-  await page.mouse.click((p1.left + p1.right) / 2, (p1.top + p1.bottom) / 2);
+  await preview.locator(`[data-colab-pin="${t1.thread.id}"]`).click({ timeout: 5000 });
   const card = preview.locator(`[data-colab-thread="${t1.thread.id}"]`);
   await card.waitFor({ timeout: 5000 });
   check('a pin opens its thread', (await card.textContent()).includes('Grid: the primary button'));
@@ -368,9 +367,7 @@ try {
     await hoverBox(page),
   );
   await page.screenshot({ path: join(OUT, 'comments-light.png') });
-  // The pin's left edge: at the story's right edge its right part sits under the width handle.
-  const [p4] = await pins(page, t4.thread.id);
-  await page.mouse.click(p4.left + 2, (p4.top + p4.bottom) / 2);
+  await preview.locator(`[data-colab-pin="${t4.thread.id}"]`).click({ timeout: 5000 });
   await preview.locator(`[data-colab-thread="${t4.thread.id}"]`).waitFor();
   await page.screenshot({ path: join(OUT, 'comments-thread-light.png') });
 

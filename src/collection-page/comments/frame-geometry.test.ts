@@ -5,6 +5,7 @@ import {
   canScrollBy,
   clipPinPoint,
   intersectRects,
+  elementOffset,
   elementPinPoint,
   frameScale,
   nearestScroll,
@@ -14,6 +15,27 @@ import {
   storyPinPoint,
   storyRectToLayer,
 } from './frame-geometry';
+
+describe('pointer anchors', () => {
+  it('keeps the fraction through resize and the precise document point through detachment', () => {
+    const picked = elementOffset(
+      { x: 31.125, y: 74.5 },
+      { x: 0, y: 140.25 },
+      { left: 6.125, top: 14.5, width: 100, height: 80 },
+    );
+    expect(picked).toEqual({ u: 0.25, v: 0.75, x: 31.125, y: 214.75 });
+    expect(elementPinPoint({ left: 2, top: 6, width: 360, height: 240 }, picked)).toEqual({ x: 92, y: 186 });
+    expect(storyPinPoint(picked!, { x: 0, y: 140.25 }, { left: 0, top: 0 }, { left: 0, top: 0 }, 1)).toEqual({
+      x: 31.125,
+      y: 74.5,
+    });
+  });
+  it('does not invent coordinates on empty or unrelated boxes', () => {
+    const point = { x: 0, y: 0 };
+    for (const width of [0, 100])
+      expect(elementOffset(point, point, { left: 8, top: 0, width, height: 60 })).toBeUndefined();
+  });
+});
 
 describe('frameScale', () => {
   it('is the drawn width over the layout width', () => {

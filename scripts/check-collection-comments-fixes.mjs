@@ -458,6 +458,9 @@ try {
   if (!(await commentMode(page))) await preview.locator('[data-colab-comments-toggle]').click();
   await preview.locator('[data-colab-thread-row="thread-inbox"]').click();
   await waitForPinState(page, 'thread-inbox', 'attached').catch(() => undefined);
+  // Wait for the animated camera move before reading the pin and its story separately.
+  const inboxPin = await preview.locator('[data-colab-pin="thread-inbox"]').elementHandle();
+  await inboxPin.waitForElementState('stable', { timeout: 5000 });
   const jumped = await elementPinCheck(page, 'thread-inbox', 'inbox', {
     selector: 'button',
     text: 'Reply to message 15',
