@@ -286,7 +286,8 @@ export function collectionVitePlugin(
     cwd = process.cwd(),
     publish = false,
     collectionA11y,
-  }: { cwd?: string; publish?: boolean; collectionA11y?: 'document' } = {},
+    onStoriesChanged,
+  }: { onStoriesChanged?: () => void; cwd?: string; publish?: boolean; collectionA11y?: 'document' } = {},
 ): Plugin {
   const pattern = collectionFilePattern(dir);
   const isCollectionFile = (id: string) => pattern.test(id.split('?')[0] ?? id);
@@ -357,12 +358,24 @@ export function collectionVitePlugin(
     // update as before.
     handleHotUpdate({ file }) {
       if (isCollectionFile(file)) return [];
-      if (file !== STORIES_MODULE_ID || storiesCode === undefined) return undefined;
+      if (file !== STORIES_MODULE_ID) return undefined;
+      if (storiesCode === undefined) {
+        onStoriesChanged?.();
+        return undefined;
+      }
       const previous = storiesCode;
-      return generateStories().then((code) => {
-        storiesCode = code;
-        return code !== undefined && code === previous ? [] : undefined;
-      });
+      return generateStories().then(
+        (code) => {
+          storiesCode = code;
+          if (code !== undefined && code === previous) return [];
+          onStoriesChanged?.();
+          return undefined;
+        },
+        (error) => {
+          onStoriesChanged?.();
+          throw error;
+        },
+      );
     },
   };
 }
@@ -427,6 +440,7 @@ type CollectionPresetOptions = { configType?: 'DEVELOPMENT' | 'PRODUCTION'; coll
 export function collectionEntryPresets<O extends CollectionPresetOptions>(
   dirFor: (options: O) => string,
   publishFor: (options: O) => boolean = () => true,
+  onStoriesChanged?: (options: O) => void,
 ) {
   const modeFor = (options: O): CollectionIndexMode =>
     options.configType !== 'PRODUCTION' ? 'dev' : publishFor(options) ? 'published' : 'omitted';
@@ -449,6 +463,7 @@ export function collectionEntryPresets<O extends CollectionPresetOptions>(
         ...(config.plugins ?? []),
         collectionVitePlugin(dirFor(options), {
           publish: modeFor(options) === 'published',
+          onStoriesChanged: onStoriesChanged && (() => onStoriesChanged(options)),
           collectionA11y: modeFor(options) === 'dev' ? options.collectionA11y : undefined,
         }),
       ],

@@ -9,7 +9,7 @@ import { enabled, registerOverview, type OverviewProvider } from './server/overv
 import type { ChannelLike } from './channel';
 import { PAUSED_TIMERS_SCRIPT } from './paused-timers';
 import { registerCollectionChannel } from './server/collection-channel';
-import { collectionEntryPresets } from './server/collection-index';
+import { collectionEntryPresets, STORIES_MODULE_ID } from './server/collection-index';
 import { getCollectionStore } from './server/collection-store';
 import { type DevServerApp, guidanceEnabled, registerColabMcp } from './server/mcp/dev-server';
 
@@ -92,6 +92,7 @@ export const {
 } = collectionEntryPresets<Options & ColabAddonOptions>(
   collectionDirFor,
   (options) => options.publishCollections !== false,
+  (options) => servicesByOrigin.get(scope(options))?.invalidate(),
 );
 
 export async function viteFinal<C extends { plugins?: unknown[] }>(config: C, options: Options & ColabAddonOptions) {
@@ -107,6 +108,9 @@ export async function viteFinal<C extends { plugins?: unknown[] }>(config: C, op
         name: 'storybook-addon-colab:overview-revisions',
         configureServer({ watcher }: { watcher: { on: (name: string, handler: (file: string) => void) => unknown } }) {
           const update = (file: string) => {
+            // The synthetic index also changes for collection-only updates.
+            // collectionVitePlugin compares its non-collection importers.
+            if (file === STORIES_MODULE_ID) return;
             if (resolve(file, '..') === dir && file.endsWith('.json')) return;
             servicesByOrigin.get(key)?.invalidate(file);
           };
