@@ -143,7 +143,7 @@ export function useThreads({ collection, channel, onError, readOnly = false }: U
   const collectionId = collection.id;
 
   const submitDraft = useCallback(
-    async (body: string) => {
+    async (body: string, saved?: (thread: Thread) => void) => {
       const current = draftRef.current;
       if (!current || !body.trim()) return false;
       try {
@@ -151,6 +151,7 @@ export function useThreads({ collection, channel, onError, readOnly = false }: U
           collectionId,
           thread: { author: current.agent ? 'agent' : 'user', body: body.trim(), anchor: current.anchor },
         });
+        saved?.(thread);
         setPending((list) => [...list, thread]);
         setDraft((now) =>
           (now?.initialAnchor ?? now?.anchor) === (current.initialAnchor ?? current.anchor) ? null : now,

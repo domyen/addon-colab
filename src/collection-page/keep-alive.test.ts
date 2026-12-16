@@ -120,6 +120,7 @@ describe('keep-alive', () => {
       const source = kept()!;
       shown()!.dataset.colabCollectionState = 'ready';
       select('b');
+      expect(isCollectionParked('a')).toBe(true); // Before decorator cleanup, even between paints.
       await park('a');
       await show('b');
       expect(source.hasAttribute('data-colab-handoff')).toBe(true);
@@ -128,6 +129,8 @@ describe('keep-alive', () => {
       expect(source.hasAttribute('inert')).toBe(true);
       await show('a');
       expect(kept()).toBe(source);
+      expect(isCollectionParked('a')).toBe(false);
+      expect(isCollectionParked('b')).toBe(true);
       expect(source.hasAttribute('inert')).toBe(false);
       expect(source.hasAttribute('data-colab-handoff')).toBe(false);
     } finally {

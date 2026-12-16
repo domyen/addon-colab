@@ -458,6 +458,14 @@ function samePins(a: readonly ShownPin[], b: readonly ShownPin[]): boolean {
 /** The key of the draft's pin among the frame's pins. */
 const DRAFT_PIN = '\u0000draft';
 
+type ImageDraft = {
+  renderKey: string;
+  width: number;
+  height: number;
+  anchor: Draft['anchor'];
+  point: Point;
+};
+
 export const FrameComments = memo(function FrameComments({
   itemId,
   storyId,
@@ -483,6 +491,8 @@ export const FrameComments = memo(function FrameComments({
   const [hover, setHover] = useState<HoverBox | null>(null);
   const [composerOpen, setComposerOpen] = useState(true);
   const ready = status.kind === 'ready' && !!iframe;
+  const pending = useRef<ImageDraft | null>(null);
+  const savedOnImage = useRef(new Map<string, ImageDraft>());
 
   const shown = (threads ?? []).filter(
     (thread) => thread.anchor.type !== 'collection' && (thread.status === 'open' || thread.id === openId),
@@ -497,6 +507,31 @@ export const FrameComments = memo(function FrameComments({
     if (!layer || parked) return;
     const size = { width: layer.clientWidth, height: layer.clientHeight };
     const placed: { id: string; placement: Placement }[] = [];
+    // The server has confirmed the point anchor, but the paused document
+    // may still be loading. Only bridge clicks made on this exact render.
+    for (const [id, saved] of savedOnImage.current) {
+      const anchor = shown.find((t) => t.id === id)?.anchor;
+      if (
+        !still ||
+        live ||
+        renderKey !== saved.renderKey ||
+        size.width !== saved.width ||
+        size.height !== saved.height ||
+        anchor?.type !== 'story' ||
+        saved.anchor.type !== 'story' ||
+        anchor.storyId !== storyId ||
+        anchor.itemId !== itemId ||
+        anchor.x !== saved.anchor.x ||
+        anchor.y !== saved.anchor.y
+      ) {
+        savedOnImage.current.delete(id);
+        continue;
+      }
+      placed.push({
+        id,
+        placement: { state: 'attached', point: { x: saved.point.x * size.width, y: saved.point.y * size.height } },
+      });
+    }
     if (ready && !still) {
       for (const thread of shown) {
         if (thread.anchor.type === 'collection') continue;
@@ -775,6 +810,7 @@ export const FrameComments = memo(function FrameComments({
     } else {
       const exit = (event: KeyboardEvent) => {
         if (
+          canvas.closest('[inert]') ||
           event.key !== 'Escape' ||
           event.defaultPrevented ||
           isTyping(event) ||
@@ -803,13 +839,6 @@ export const FrameComments = memo(function FrameComments({
 
   // An image is only enough to choose a position. Start writing there immediately;
   // only the exact, real story document can turn that draft into an element anchor.
-  const pending = useRef<{
-    renderKey: string;
-    width: number;
-    height: number;
-    anchor: Draft['anchor'];
-    point: Point;
-  } | null>(null);
   const beginImageDraft = useCallback(
     (point: Point) => {
       const act = actions.current;
@@ -1144,7 +1173,14 @@ export const FrameComments = memo(function FrameComments({
                       initial={draft.text}
                       autoFocus={!draft.agent}
                       onTextChange={(text) => actions.current?.setDraftText(text)}
-                      onSubmit={(body) => actions.current?.submitDraft(body) ?? Promise.resolve(false)}
+                      onSubmit={(body) => {
+                        const saved = pending.current;
+                        return (
+                          actions.current?.submitDraft(body, (thread) => {
+                            if (saved && saved.anchor === draft.anchor) savedOnImage.current.set(thread.id, saved);
+                          }) ?? Promise.resolve(false)
+                        );
+                      }}
                       onCancel={() => actions.current?.cancelDraft()}
                     />
                   </ComposerCard>

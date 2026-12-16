@@ -11,7 +11,7 @@ import { SET_CURRENT_STORY, STORY_MISSING } from 'storybook/internal/core-events
 
 import { collectionStoryId } from '../collection-entry';
 import type { ChannelLike } from '../channel';
-import { setCollectionParked } from './parked';
+import { isCollectionParked, setCollectionParked } from './parked';
 
 export const PARKED_ATTRIBUTE = 'data-colab-parked';
 
@@ -80,8 +80,6 @@ export function installCollectionHandoff(channel: ChannelLike): void {
     }
     if (!document.querySelector('meta[name="colab-fit"]')) return;
     const pages = [...hosts()];
-    const target = pages.find(([key]) => collectionStoryId(key) === state.nextStory)?.[1];
-    if (target?.container.querySelector('[data-colab-photo], [data-story-frame-status="ready"] iframe')) return;
     const current = pages.find(
       ([key, host]) =>
         collectionStoryId(key) !== state.nextStory &&
@@ -95,6 +93,42 @@ export function installCollectionHandoff(channel: ChannelLike): void {
   channel.on(STORY_MISSING, (id: unknown) => {
     if (id === state.cover?.target) state.cover?.stop();
   });
+}
+
+// A physical cover is not a keyboard owner. Do not let late cleanup of
+// another page withdraw ownership from the destination.
+function withdraw(container: HTMLElement) {
+  const key = container.dataset.colabKept;
+  if (key && !isCollectionParked(key)) setCollectionParked(true, { key });
+}
+
+// Cached roots can still contain decoded offscreen images. Use the same
+// viewport test on first mount and resume, after restoring the camera.
+function visibleDestination(shell: Element) {
+  const canvas = shell.querySelector('[data-colab-canvas]');
+  if (!canvas) return false;
+  const clip = canvas.getBoundingClientRect();
+  const visible = (el: Element) => el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true;
+  let measured = false;
+  let waiting = false;
+  for (const body of canvas.querySelectorAll('[data-colab-paint] [data-status]')) {
+    const frame = body.closest('[data-colab-paint]')!;
+    const b = body.getBoundingClientRect();
+    if (
+      Math.min(b.right, clip.right) <= Math.max(b.left, clip.left) ||
+      Math.min(b.bottom, clip.bottom) <= Math.max(b.top, clip.top)
+    )
+      continue;
+    if (frame.matches('[data-colab-paint="error"]')) return true;
+    if (frame.matches('[data-colab-paint="ready"]')) {
+      const image = body.querySelector<HTMLImageElement>('img[data-colab-photo]');
+      const story = body.querySelector('iframe[data-story-frame-open]');
+      if ((image?.complete && image.naturalWidth && visible(image)) || (story && visible(story))) return true;
+    }
+    if (frame.hasAttribute('data-colab-placeholder') && visible(body)) measured = true;
+    else waiting = true;
+  }
+  return measured && !waiting;
 }
 
 function keepPaint(from: Host, target: string) {
@@ -190,7 +224,7 @@ function keepPaint(from: Host, target: string) {
       container.style.position = '';
       container.style.zIndex = '';
       // A reversal already returned input ownership to this same host.
-      if (container.hasAttribute(PARKED_ATTRIBUTE)) container.style.visibility = 'hidden';
+      if (isCollectionParked(container.dataset.colabKept)) hide(from);
       else {
         container.removeAttribute('inert');
         container.removeAttribute('aria-hidden');
@@ -206,6 +240,7 @@ function keepPaint(from: Host, target: string) {
   // so the user can navigate, retry, or pan out of an empty viewport.
   let timer = setTimeout(task.stop, HANDOFF_TIMEOUT_MS);
   state.cover = task;
+  withdraw(container);
 }
 
 function hide({ container }: Host) {
@@ -215,6 +250,7 @@ function hide({ container }: Host) {
   container.setAttribute('aria-hidden', 'true');
   if (!container.hasAttribute('data-colab-handoff')) container.style.visibility = 'hidden';
   container.style.pointerEvents = 'none';
+  withdraw(container);
 }
 
 // A tour can prepare one adjacent collection, never a second visible canvas.
@@ -326,9 +362,10 @@ function prepare(owner: Host, e: Event) {
 export function showKeptPage(key: string, page: React.ReactElement, limit = 1): void {
   const transition = handoffState();
   const cover = transition.cover;
+  if (cover && cover.target !== collectionStoryId(key)) return;
   const pages = hosts();
   let current = pages.get(key);
-  const resume = current?.container.hasAttribute(PARKED_ATTRIBUTE);
+  const resume = current && (current.container.hasAttribute(PARKED_ATTRIBUTE) || cover?.from === current);
   pages.delete(key);
   // On a rapid second navigation the abandoned incoming page must
   // yield its slot before mounting the destination.
@@ -441,68 +478,45 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
   } else if (handoff && !handoff.reveal) {
     container.setAttribute('inert', '');
     container.setAttribute('aria-hidden', 'true');
+    // A previously parked page must be able to paint underneath the inert cover.
+    container.style.visibility = '';
     container.dataset.colabIncoming = '';
+    const ownsLease = () =>
+      transition.cover === handoff &&
+      handoff.target === collectionStoryId(key) &&
+      pages.get(key) === current &&
+      container.hasAttribute('data-colab-incoming');
+    let paint: number | undefined;
     const revealWhenPaintable = () => {
+      if (!ownsLease()) return;
       const shell = container.querySelector(
         '[data-colab-collection-state]:not([data-colab-collection-state="loading"])',
       );
       if (!shell) return;
       handoff.identify(shell.querySelector<HTMLElement>('[data-colab-collection-name]')?.dataset.colabCollectionName);
-      const hasImage = () =>
-        Array.from(shell.querySelectorAll<HTMLImageElement>('img[data-colab-photo]')).some(
-          (img) => img.complete && img.naturalWidth,
-        );
-      if (!hasImage()) {
-        if (
-          shell.getAttribute('data-colab-collection-state') !== 'ready' ||
-          shell.querySelector('[data-colab-collection-message="empty"]') ||
-          shell.querySelector(
-            '[data-story-frame-status="ready"] iframe, [data-story-frame-status="error"], [data-story-frame-status="missing"]',
-          )
-        ) {
-          handoff.stop();
-          return;
-        }
-        // A correctly sized shell is useful independently of its first iframe or image.
-        // Wait a frame so viewport membership settles and a warm image can win.
-        if (geometryPaint === undefined && shell.querySelector('[data-colab-in-view][data-colab-placeholder]')) {
-          geometryPaint = requestAnimationFrame(() => {
-            geometryPaint = undefined;
-            if (hasImage()) {
-              revealWhenPaintable();
-              return;
-            }
-            const visible = Array.from(shell.querySelectorAll('[data-colab-in-view]'));
-            if (
-              shell.isConnected &&
-              visible.length &&
-              visible.every((frame) => frame.matches('[data-colab-placeholder], [data-colab-paint="error"]'))
-            )
-              handoff.stop();
-          });
-        }
+      if (
+        shell.getAttribute('data-colab-collection-state') !== 'ready' ||
+        shell.querySelector('[data-colab-collection-message="empty"]')
+      ) {
+        handoff.stop();
         return;
       }
-      // A cache hit may have a decoded source but a newly inserted
-      // element. Give sibling images one paint opportunity together.
-      // Never wait for a missing thumbnail or its real document.
-      if (paint === undefined) {
+      // Sample once per paint, then recheck after a paint opportunity.
+      // An abandoned destination cannot release a retargeted cover.
+      if (paint !== undefined) return;
+      paint = requestAnimationFrame(() => {
+        paint = undefined;
+        if (!ownsLease() || !shell.isConnected || !visibleDestination(shell)) return;
         paint = requestAnimationFrame(() => {
-          paint = requestAnimationFrame(() => {
-            paint = undefined;
-            if (shell.isConnected && hasImage()) handoff.stop();
-            else revealWhenPaintable();
-          });
+          paint = undefined;
+          if (ownsLease() && shell.isConnected && visibleDestination(shell)) handoff.stop();
         });
-      }
+      });
     };
-    let paint: number | undefined;
-    let geometryPaint: number | undefined;
     const observer = new MutationObserver(revealWhenPaintable);
     handoff.reveal = () => {
       observer.disconnect();
       if (paint !== undefined) cancelAnimationFrame(paint);
-      if (geometryPaint !== undefined) cancelAnimationFrame(geometryPaint);
       container.removeEventListener('load', revealWhenPaintable, true);
       delete container.dataset.colabIncoming;
       if (transition.nextStory === collectionStoryId(key)) activate();
@@ -516,6 +530,7 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
       attributeFilter: [
         'data-colab-collection-state',
         'data-story-frame-status',
+        'data-story-frame-open',
         'data-colab-photo',
         'data-colab-in-view',
         'data-colab-paint',
@@ -563,7 +578,6 @@ export function parkKeptPage(key: string): void {
     current.container.querySelector('[data-colab-collection-state="ready"]')
   )
     keepPaint(current, nextStory);
-  setCollectionParked(true, { key });
 }
 
 export function KeptCollectionPage({ pageKey, page }: { pageKey: string; page: React.ReactElement }) {
