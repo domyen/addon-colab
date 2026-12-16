@@ -231,7 +231,10 @@ function observe(root: Element) {
     });
     const host = root.closest('[data-colab-kept]');
     if (host)
-      observer.observe(host, { attributes: true, attributeFilter: ['data-colab-parked', 'data-colab-handoff'] });
+      observer.observe(host, {
+        attributes: true,
+        attributeFilter: ['data-colab-parked', 'data-colab-handoff', 'data-colab-incoming'],
+      });
     entry = { count: 0, observer };
     observers.set(root, entry);
     root.addEventListener(CANVAS_MOVED_EVENT, moved);
@@ -457,7 +460,10 @@ export function usePhoto(
         set(real);
         return;
       }
-      if (hitsOnly) {
+      // While the outgoing canvas still owns its full-size textures,
+      // reserving detail for a covered tile can evict the only decoded
+      // image of a sibling on the return trip. Upgrade after activation.
+      if (hitsOnly || (photo && root.closest('[data-colab-incoming]'))) {
         key = undefined;
         return;
       }
