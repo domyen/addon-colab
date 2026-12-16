@@ -83,7 +83,7 @@ export type FrameCommentActions = Pick<
   revealed: (n: number, target?: { pin: Rect; element: Rect }) => void;
   /** A pin was pressed: open its thread (in the sidebar). */
   openThread: (threadId: string) => void;
-  pressPreview?: (id: string, toggle: boolean, inspect: boolean) => void;
+  pressPreview?: (id: string, toggle: boolean, inspect: boolean, frozen?: boolean) => void;
   exitInspection?: () => void;
 };
 
@@ -100,6 +100,8 @@ export interface FrameCommentsProps {
    */
   live?: boolean;
   parked?: boolean;
+  still?: boolean;
+  renderKey?: string;
   /** This frame's threads (open and resolved). */
   threads: readonly Thread[] | undefined;
   mode: boolean;
@@ -138,7 +140,8 @@ const pulse = keyframes({
 const Layer = styled.div({
   position: 'absolute',
   inset: 0,
-  zIndex: 1,
+  // Keep the layer out of its own stacking context. Only the marker
+  // should outrank an edge resize handle, never the full comment surface.
   pointerEvents: 'none',
   '&[data-mode]': { pointerEvents: 'auto', cursor: 'crosshair' },
   '&[data-pass-through] [data-colab-pin]': { pointerEvents: 'none' },
@@ -196,6 +199,7 @@ const HighlightLabel = styled.span(({ theme }) => ({
 }));
 
 const PinButton = styled.button(({ theme }) => ({
+  zIndex: 4,
   position: 'absolute',
   boxSizing: 'border-box',
   width: PIN_SIZE,
@@ -217,7 +221,7 @@ const PinButton = styled.button(({ theme }) => ({
   '&[data-author="agent"]': { background: theme.color.purple },
   '&[data-state="detached"]': { borderStyle: 'dashed', borderColor: theme.color.warning },
   '&[data-state="hidden"]': { opacity: 0.55 },
-  '&[data-open]': { outline: `2px solid ${theme.color.secondary}`, outlineOffset: 2, zIndex: 1 },
+  '&[data-open]': { outline: `2px solid ${theme.color.secondary}`, outlineOffset: 2, zIndex: 5 },
   '&[data-colab-tour-active]': {
     outline: '4px solid #087bea',
     outlineOffset: '4px',
@@ -454,6 +458,14 @@ function samePins(a: readonly ShownPin[], b: readonly ShownPin[]): boolean {
 /** The key of the draft's pin among the frame's pins. */
 const DRAFT_PIN = '\u0000draft';
 
+type ImageDraft = {
+  renderKey: string;
+  width: number;
+  height: number;
+  anchor: Draft['anchor'];
+  point: Point;
+};
+
 export const FrameComments = memo(function FrameComments({
   itemId,
   storyId,
@@ -462,6 +474,8 @@ export const FrameComments = memo(function FrameComments({
   status,
   live = false,
   parked = false,
+  still = false,
+  renderKey,
   threads,
   mode,
   inspection,
@@ -477,6 +491,8 @@ export const FrameComments = memo(function FrameComments({
   const [hover, setHover] = useState<HoverBox | null>(null);
   const [composerOpen, setComposerOpen] = useState(true);
   const ready = status.kind === 'ready' && !!iframe;
+  const pending = useRef<ImageDraft | null>(null);
+  const savedOnImage = useRef(new Map<string, ImageDraft>());
 
   const shown = (threads ?? []).filter(
     (thread) => thread.anchor.type !== 'collection' && (thread.status === 'open' || thread.id === openId),
@@ -491,7 +507,32 @@ export const FrameComments = memo(function FrameComments({
     if (!layer || parked) return;
     const size = { width: layer.clientWidth, height: layer.clientHeight };
     const placed: { id: string; placement: Placement }[] = [];
-    if (ready) {
+    // The server has confirmed the point anchor, but the paused document
+    // may still be loading. Only bridge clicks made on this exact render.
+    for (const [id, saved] of savedOnImage.current) {
+      const anchor = shown.find((t) => t.id === id)?.anchor;
+      if (
+        !still ||
+        live ||
+        renderKey !== saved.renderKey ||
+        size.width !== saved.width ||
+        size.height !== saved.height ||
+        anchor?.type !== 'story' ||
+        saved.anchor.type !== 'story' ||
+        anchor.storyId !== storyId ||
+        anchor.itemId !== itemId ||
+        anchor.x !== saved.anchor.x ||
+        anchor.y !== saved.anchor.y
+      ) {
+        savedOnImage.current.delete(id);
+        continue;
+      }
+      placed.push({
+        id,
+        placement: { state: 'attached', point: { x: saved.point.x * size.width, y: saved.point.y * size.height } },
+      });
+    }
+    if (ready && !still) {
       for (const thread of shown) {
         if (thread.anchor.type === 'collection') continue;
         const placement = placeAnchor(thread.anchor, iframe, layer);
@@ -506,10 +547,14 @@ export const FrameComments = memo(function FrameComments({
           if (root) actions.current?.fillTarget(thread.id, identityFacts(placement.element, root));
         }
       }
-      if (draft) {
-        const placement = placeAnchor(draft.anchor, iframe, layer);
-        if (placement) placed.push({ id: DRAFT_PIN, placement });
-      }
+    }
+    if (draft) {
+      const placement: Placement | null = draft.imagePoint
+        ? { point: { x: draft.imagePoint.x * size.width, y: draft.imagePoint.y * size.height }, state: 'attached' }
+        : ready && !still
+          ? placeAnchor(draft.anchor, iframe, layer)
+          : null;
+      if (placement) placed.push({ id: DRAFT_PIN, placement });
     }
     const stacks = stackIndexes(placed.map(({ id, placement }) => ({ id, point: placement.point })));
     const next = placed.map(({ id, placement }) => {
@@ -535,7 +580,7 @@ export const FrameComments = memo(function FrameComments({
   void tick;
 
   // A new draft opens its composer.
-  const draftAnchor = draft?.anchor;
+  const draftAnchor = draft?.initialAnchor ?? draft?.anchor;
   useEffect(() => {
     if (draftAnchor) setComposerOpen(true);
   }, [draftAnchor]);
@@ -596,7 +641,16 @@ export const FrameComments = memo(function FrameComments({
   // Local guidance asks the pin owner to confirm the exact recorded anchor.
   // No selector or note body goes across the server transport.
   useEffect(() => {
-    if (!layer || !iframe || !ready || parked || live || !document.querySelector('meta[name="colab-guidance"]')) return;
+    if (
+      !layer ||
+      !iframe ||
+      !ready ||
+      parked ||
+      still ||
+      live ||
+      !document.querySelector('meta[name="colab-guidance"]')
+    )
+      return;
     const life = new AbortController();
     const options = { signal: life.signal };
     layer.addEventListener(
@@ -649,7 +703,42 @@ export const FrameComments = memo(function FrameComments({
       options,
     );
     return () => life.abort();
-  }, [layer, iframe, ready, parked, live, threads, itemId, storyId, storyName, actions]);
+  }, [layer, iframe, ready, parked, still, live, threads, itemId, storyId, storyName, actions]);
+
+  const beginRenderedDraft = useCallback(
+    (point: Point, exact = false) => {
+      const act = actions.current;
+      if (!act || !iframe || !layer) return false;
+      const hit = hitStory(iframe, layer, point, { exact });
+      if (!hit) return false;
+      const rect = hit.measure.layerRect;
+      const draftPoint = { x: (point.x - rect.left) / rect.width, y: (point.y - rect.top) / rect.height };
+      if (!hit.element) {
+        const offset = hit.storyPoint ? storyOffset(hit.storyPoint, hit.measure.scroll) : undefined;
+        return act.startDraft({ type: 'story', itemId, storyId, ...offset }, storyName, undefined, draftPoint);
+      }
+      const facts = storyFacts(storyId);
+      const target = describeElement(
+        hit.element,
+        hit.root,
+        facts ?? { storyId, title: storyId, importPath: 'unknown' },
+      );
+      const anchor = { type: 'element' as const, itemId, target };
+      const started = act.startDraft(
+        anchor,
+        `${describeTarget({ html: target.html, ...labelFacts(hit.element) })} in ${storyName}`,
+        undefined,
+        draftPoint,
+      );
+      if (started && !facts) {
+        void loadStoryFacts(storyId).then((loaded) => {
+          if (loaded) actions.current?.updateDraftAnchor(anchor, { ...anchor, target: { ...target, ...loaded } });
+        });
+      }
+      return started;
+    },
+    [actions, iframe, layer, itemId, storyId, storyName],
+  );
 
   // The freezer consumes clicks at document capture. Listen on this frame's
   // window, leaving ordinary hit testing and every Live interaction alone.
@@ -661,7 +750,7 @@ export const FrameComments = memo(function FrameComments({
     const life = new AbortController();
     const options = { capture: true, signal: life.signal };
     if (inspection === 'select') {
-      if (!ready || !iframe || !win) return;
+      if (!ready || !iframe || still || !win) return;
       let start: Point | undefined;
       const busy = () =>
         canvas.matches('[data-selecting],[data-panning],[data-space],[data-interacting],[data-drop-active]');
@@ -700,13 +789,28 @@ export const FrameComments = memo(function FrameComments({
               ))
           )
             return;
-          actions.current?.pressPreview?.(itemId, event.shiftKey, event.detail === 2 && !event.shiftKey);
+          const inspect = event.detail === 2 && !event.shiftKey;
+          if (!live && inspect) {
+            // This exact paused document already contains the target. Keep its
+            // pixels and focus the draft without a second navigation to Live.
+            const { iframeRect, scale } = measureFrame(iframe, layer);
+            beginRenderedDraft({
+              x: iframeRect.left + event.clientX * scale,
+              y: iframeRect.top + event.clientY * scale,
+            });
+            event.preventDefault();
+            event.stopPropagation();
+            actions.current?.pressPreview?.(itemId, false, true, true);
+            return;
+          }
+          actions.current?.pressPreview?.(itemId, event.shiftKey, inspect);
         },
         options,
       );
     } else {
       const exit = (event: KeyboardEvent) => {
         if (
+          canvas.closest('[inert]') ||
           event.key !== 'Escape' ||
           event.defaultPrevented ||
           isTyping(event) ||
@@ -731,7 +835,96 @@ export const FrameComments = memo(function FrameComments({
         window.parent.addEventListener('keydown', exit, options);
     }
     return () => life.abort();
-  }, [inspection, ready, iframe, parked, itemId, actions, live, layer]);
+  }, [inspection, ready, iframe, parked, still, itemId, actions, live, layer, beginRenderedDraft]);
+
+  // An image is only enough to choose a position. Start writing there immediately;
+  // only the exact, real story document can turn that draft into an element anchor.
+  const beginImageDraft = useCallback(
+    (point: Point) => {
+      const act = actions.current;
+      if (!layer || !still || !renderKey || !act || parked || pending.current || act.draft || openId) return false;
+      if (layer.closest('[data-space],[data-panning],[data-selecting],[data-interacting]')) return false;
+      const rect = layer.getBoundingClientRect();
+      const x = (point.x - rect.left) / rect.width;
+      const y = (point.y - rect.top) / rect.height;
+      if (!(x >= 0 && x < 1 && y >= 0 && y < 1)) return false;
+      const width = layer.clientWidth,
+        height = layer.clientHeight;
+      const anchor = {
+        type: 'story' as const,
+        itemId,
+        storyId,
+        ...storyOffset({ x: x * width, y: y * height }, { x: 0, y: 0 }),
+      };
+      if (!act.startDraft(anchor, storyName, undefined, { x, y })) return false;
+      pending.current = { anchor, point: { x, y }, renderKey, width, height };
+      return true;
+    },
+    [actions, layer, still, renderKey, parked, openId, itemId, storyId, storyName],
+  );
+  useLayoutEffect(() => {
+    if (!layer || !inspection) return;
+    const pick = (event: Event) => {
+      if (beginImageDraft((event as CustomEvent<Point>).detail)) event.preventDefault();
+    };
+    layer.addEventListener('colab-image-draft', pick);
+    return () => layer.removeEventListener('colab-image-draft', pick);
+  }, [layer, inspection, beginImageDraft]);
+  useLayoutEffect(() => {
+    const point = pending.current;
+    if (!point) return;
+    if (
+      !layer ||
+      parked ||
+      !mode ||
+      draft?.anchor !== point.anchor ||
+      point.renderKey !== renderKey ||
+      point.width !== layer.clientWidth ||
+      point.height !== layer.clientHeight
+    ) {
+      pending.current = null;
+      return;
+    }
+    if (!ready || !iframe || still) {
+      if (status.kind === 'error' || status.kind === 'missing') pending.current = null;
+      return;
+    }
+    pending.current = null;
+    const doc = storyDocument(iframe);
+    const win = doc?.defaultView;
+    if (
+      live ||
+      !doc ||
+      !win ||
+      !iframe.isConnected ||
+      iframe.src !== doc.URL ||
+      new URL(doc.URL).searchParams.get('id') !== storyId ||
+      win.innerWidth !== point.width ||
+      win.innerHeight !== point.height ||
+      win.scrollX ||
+      win.scrollY ||
+      !storyRoot(doc)?.hasChildNodes() ||
+      !storyRendered(doc)
+    )
+      return;
+    const box = layer.getBoundingClientRect();
+    const hit = hitStory(
+      iframe,
+      layer,
+      { x: box.left + point.point.x * box.width, y: box.top + point.point.y * box.height },
+      { exact: false },
+    );
+    if (!hit?.element) return;
+    const facts = storyFacts(storyId);
+    const target = describeElement(hit.element, hit.root, facts ?? { storyId, title: storyId, importPath: 'unknown' });
+    const anchor = { type: 'element' as const, itemId, target };
+    actions.current?.updateDraftAnchor(point.anchor, anchor);
+    if (!facts) {
+      void loadStoryFacts(storyId).then((loaded) => {
+        if (loaded) actions.current?.updateDraftAnchor(anchor, { ...anchor, target: { ...target, ...loaded } });
+      });
+    }
+  });
 
   // Leaving comment mode, or the frame going away, drops the highlight.
   useEffect(() => {
@@ -788,7 +981,16 @@ export const FrameComments = memo(function FrameComments({
 
   const onClick = (event: React.MouseEvent) => {
     // A click from the keyboard (Enter/Space on the surface, detail 0) is handled on key down.
-    if (!mode || !ready || event.button !== 0 || event.detail === 0 || !onSurface(event)) return;
+    if (!mode || event.button !== 0 || event.detail === 0 || !onSurface(event)) return;
+    // The second event of a double click never dismisses the draft that the first opened.
+    if (event.detail === 2 && draft) return;
+    if (still) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.ctrlKey && !event.metaKey && !event.shiftKey) beginImageDraft({ x: event.clientX, y: event.clientY });
+      return;
+    }
+    if (!ready) return;
     event.preventDefault();
     if (inspection && event.shiftKey) {
       actions.current?.pressPreview?.(itemId, true, false);
@@ -800,24 +1002,7 @@ export const FrameComments = memo(function FrameComments({
       act.cancelDraft();
       return;
     }
-    const found = describeHit({ x: event.clientX, y: event.clientY }, event.altKey);
-    if (!found) return;
-    const { hit } = found;
-    if (!hit.element) {
-      const offset = hit.storyPoint ? storyOffset(hit.storyPoint, hit.measure.scroll) : undefined;
-      act.startDraft({ type: 'story', itemId, storyId, ...offset }, storyName);
-      return;
-    }
-    // Describe the element now: the story may change while anything else loads.
-    const facts = storyFacts(storyId);
-    const target = describeElement(hit.element, hit.root, facts ?? { storyId, title: storyId, importPath: 'unknown' });
-    const anchor = { type: 'element' as const, itemId, target };
-    act.startDraft(anchor, `${describeTarget({ html: target.html, ...labelFacts(hit.element) })} in ${storyName}`);
-    if (!facts) {
-      void loadStoryFacts(storyId).then((loaded) => {
-        if (loaded) actions.current?.updateDraftAnchor(anchor, { ...anchor, target: { ...target, ...loaded } });
-      });
-    }
+    beginRenderedDraft({ x: event.clientX, y: event.clientY }, event.altKey);
   };
 
   // The wheel over the comment surface scrolls what is under the pointer in the story: the nearest
@@ -899,7 +1084,7 @@ export const FrameComments = memo(function FrameComments({
     <Layer
       ref={setLayer}
       data-colab-comment-layer={itemId}
-      data-mode={mode && ready ? '' : undefined}
+      data-mode={mode && (ready || still) ? '' : undefined}
       data-pass-through={live && !mode ? '' : undefined}
       onPointerMove={onPointerMove}
       onPointerLeave={() => {
@@ -908,7 +1093,7 @@ export const FrameComments = memo(function FrameComments({
       }}
       onClick={onClick}
     >
-      {mode && ready && (
+      {mode && (ready || still) && (
         <CommentSurface
           type="button"
           aria-label={`Comment on ${storyName}`}
@@ -988,7 +1173,14 @@ export const FrameComments = memo(function FrameComments({
                       initial={draft.text}
                       autoFocus={!draft.agent}
                       onTextChange={(text) => actions.current?.setDraftText(text)}
-                      onSubmit={(body) => actions.current?.submitDraft(body) ?? Promise.resolve(false)}
+                      onSubmit={(body) => {
+                        const saved = pending.current;
+                        return (
+                          actions.current?.submitDraft(body, (thread) => {
+                            if (saved && saved.anchor === draft.anchor) savedOnImage.current.set(thread.id, saved);
+                          }) ?? Promise.resolve(false)
+                        );
+                      }}
                       onCancel={() => actions.current?.cancelDraft()}
                     />
                   </ComposerCard>

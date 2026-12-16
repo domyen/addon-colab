@@ -2,7 +2,7 @@
 // the collection bar has no viewport menu:
 // - in every arrangement, a story's named viewport, a custom width and "Apply Auto to all stories" are
 //   applied to every story: the collection viewport is saved in the file (Auto removes it) and every
-//   story renders at once at the chosen width (its iframe's width);
+//   body gets the chosen width. Visible and re-entering children must render at that width;
 // - starting from a collection where every story has its own viewport, applying one story's viewport
 //   in every arrangement sets the collection viewport and clears every per-story choice in one write;
 //   then "Apply to all stories" is disabled in every story's menu, says why, and writes nothing;
@@ -59,32 +59,101 @@ async function writeTest({ storyIds = STORIES, view = 'grid', viewports = {}, vi
 const { browser, page, errors } = await launch({ dpr: 1, width: 1440, height: 900 });
 const preview = page.frameLocator('#storybook-preview-iframe');
 
-/** Each item's iframe width (CSS px, before any scaling), or null while it has none. */
-const widths = () =>
-  page.evaluate(() => {
-    const doc = document.querySelector('#storybook-preview-iframe').contentDocument;
-    return Object.fromEntries(
-      [...doc.querySelectorAll('[data-colab-item]')].map((el) => [
-        el.getAttribute('data-colab-item'),
-        el.querySelector('iframe')?.offsetWidth ?? null,
-      ]),
-    );
+const canvas = preview.locator('[data-colab-canvas]');
+const sample = () =>
+  canvas.evaluate((root) => {
+    const clip = root.getBoundingClientRect();
+    const time = performance.timeOrigin + performance.now();
+    const visible = (el) => el?.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+    return [...root.querySelectorAll('[data-colab-item]')].map((item) => {
+      const body = item.querySelector('[data-status]');
+      const b = body.getBoundingClientRect();
+      const frame = body.querySelector('iframe[data-story-frame-iframe]');
+      const doc = frame?.contentDocument;
+      const rendered =
+        doc &&
+        [...doc.querySelectorAll('#storybook-root *')].find(
+          (el) => visible(el) && el.getBoundingClientRect().height > 0 && el.getBoundingClientRect().width > 0,
+        );
+      const x = Math.max(b.left, clip.left, 0);
+      const y = Math.max(b.top, clip.top, 0);
+      const right = Math.min(b.right, clip.right, innerWidth);
+      const bottom = Math.min(b.bottom, clip.bottom, innerHeight);
+      return {
+        time,
+        id: item.dataset.colabItem,
+        story: item.dataset.colabItemStory,
+        width: body.clientWidth,
+        frameWidth: frame?.offsetWidth ?? null,
+        status: body.dataset.status,
+        inView: right > x && bottom > y,
+        rect: [b.left - clip.left, b.top - clip.top, b.width, b.height],
+        doc: doc?.defaultView?.performance.timeOrigin,
+        content: !!(
+          visible(frame) &&
+          rendered &&
+          doc.body.classList.contains('sb-show-main') &&
+          new URL(doc.URL).searchParams.get('id') === item.dataset.colabItemStory
+        ),
+      };
+    });
   });
-/** Marks every frame's window, to tell a resize from a reload. */
-const mark = () =>
-  page.evaluate(() => {
-    const doc = document.querySelector('#storybook-preview-iframe').contentDocument;
-    for (const iframe of doc.querySelectorAll('[data-colab-item] iframe')) iframe.contentWindow.__colabMark = true;
-  });
-/** Whether every frame (or the given items' frames) still has the window `mark` marked. */
-const marked = (ids) =>
-  page.evaluate((ids) => {
-    const doc = document.querySelector('#storybook-preview-iframe').contentDocument;
-    return [...doc.querySelectorAll('[data-colab-item]')]
-      .filter((el) => !ids || ids.includes(el.getAttribute('data-colab-item')))
-      .every((el) => el.querySelector('iframe')?.contentWindow.__colabMark === true);
-  }, ids);
 
+let step = 0;
+async function verifyWidths(label, expected) {
+  const prefix = `${OUT}/viewport-${++step}`;
+  const target = typeof expected === 'number' ? [expected, expected, expected] : expected;
+  const matches = (rows) =>
+    rows.length === target.length &&
+    target.every((width, i) => {
+      const row = rows.find((r) => r.id === 'item-' + i);
+      return (
+        row?.width === width &&
+        (row.frameWidth === null || row.frameWidth === width) &&
+        (!row.inView || (row.frameWidth === width && row.status === 'ready' && row.content))
+      );
+    });
+  const initial = await sample();
+  const settled = await waitFor(async () => matches(await sample()));
+  const rows = await sample();
+  await page.screenshot({ path: prefix + '-layout.png' });
+  console.log('SIZE-01', JSON.stringify({ label, prefix, initial, rows }));
+  check(label, settled && matches(rows), rows);
+
+  // A deferred child is acceptable only after proving its body geometry AND bringing it into view.
+  // Pan by the measured screen delta, even for an item above/below or right of the current viewport.
+  for (const row of rows.filter((r) => !r.inView)) {
+    const current = (await sample()).find((r) => r.id === row.id);
+    if (!current) {
+      check(label + ' missing ' + row.id, false);
+      continue;
+    }
+    const box = await canvas.boundingBox();
+    const [x, y, width, height] = current.rect;
+    const file = prefix + '-' + row.id;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(
+      x + Math.min(width, box.width) / 2 - box.width / 2,
+      y + Math.min(height, box.height) / 2 - box.height / 2,
+    );
+    const entered = await waitFor(async () => (await sample()).find((r) => r.id === row.id && r.inView));
+    await page.screenshot({ path: file + '-entry.png' });
+    const ready =
+      entered &&
+      (await waitFor(async () => {
+        const state = await sample();
+        return matches(state) && state.some((r) => r.id === row.id && r.inView);
+      }));
+    const after = await sample();
+    await page.screenshot({ path: file + '-settled.png' });
+    console.log('SIZE-01 return', JSON.stringify({ label, file, entered, after }));
+    check(
+      label + ' returned ' + row.id,
+      ready && matches(after) && after.some((r) => r.id === row.id && r.inView),
+      after,
+    );
+  }
+}
 async function waitFor(predicate, timeout = 5000) {
   const until = Date.now() + timeout;
   for (;;) {
@@ -94,12 +163,6 @@ async function waitFor(predicate, timeout = 5000) {
     await page.waitForTimeout(100);
   }
 }
-const allAt = (width, ids = ['item-0', 'item-1', 'item-2']) =>
-  waitFor(async () => {
-    const w = await widths();
-    return ids.every((id) => w[id] === width);
-  });
-
 const panel = preview.locator('[data-colab-viewport-panel]');
 const itemTrigger = (id) => preview.locator(`[data-colab-item="${id}"] [data-colab-viewport-menu="item"]`);
 async function openMenu(id) {
@@ -150,7 +213,7 @@ for (const view of ['grid', 'rows', 'columns']) {
     await waitFor(() => readCollection().viewport?.name === 'mobile1' && noPerStory()),
     readCollection(),
   );
-  check(`${view}: … and every story renders at 320`, await allAt(320), await widths());
+  await verifyWidths(`${view}: … and every story renders at 320`, 320);
   await openMenu('item-2');
   await preview.locator('[data-colab-viewport-width]').fill('700');
   await preview.locator('[data-colab-viewport-apply]').click();
@@ -160,13 +223,13 @@ for (const view of ['grid', 'rows', 'columns']) {
     `${view}: a custom width applied to all is saved`,
     await waitFor(() => readCollection().viewport?.width === 700),
   );
-  check(`${view}: … and stories render at 700`, await allAt(700), await widths());
+  await verifyWidths(`${view}: … and stories render at 700`, 700);
   await apply('item-1', true);
   check(
     `${view}: Auto applied to all removes it from the file`,
     await waitFor(() => !('viewport' in readCollection())),
   );
-  check(`${view}: … and stories render at 480`, await allAt(480), await widths());
+  await verifyWidths(`${view}: … and stories render at 480`, 480);
 }
 
 // --- Every story with its own viewport: one story's reaches them all, in every view ---------------
@@ -178,13 +241,7 @@ for (const view of ['rows', 'grid', 'columns', 'canvas']) {
   await waitForCollection(page, 3);
   await preview.locator(`[data-colab-collection-arrangement="${view === 'canvas' ? 'grid' : view}"]`).waitFor();
   await page.waitForTimeout(800);
-  const ids = ['item-0', 'item-1', 'item-2'];
-  let w = await widths();
-  check(
-    `${view}: every story starts at its own viewport (320, 414, 600)`,
-    w['item-0'] === 320 && w['item-1'] === 414 && w['item-2'] === 600,
-    w,
-  );
+  await verifyWidths(`${view}: every story starts at its own viewport (320, 414, 600)`, [320, 414, 600]);
   await openMenu('item-1');
   check(
     `${view}: the menu offers "Apply to all stories" with Large mobile, and says what it does`,
@@ -203,7 +260,7 @@ for (const view of ['rows', 'grid', 'columns', 'canvas']) {
     }),
     readCollection(),
   );
-  check(`${view}: … and every story renders at 414`, await allAt(414, ids), await widths());
+  await verifyWidths(`${view}: … and every story renders at 414`, 414);
 }
 
 // Every story now renders at Large mobile: applying it again is disabled, says why, and writes nothing.
@@ -248,7 +305,7 @@ check(
   await waitFor(() => readCollection().viewport?.width === 600 && noPerStory()),
   readCollection(),
 );
-check('… which renders at 600', await allAt(600), await widths());
+await verifyWidths('… which renders at 600', 600);
 
 // A story's own menu marks its own viewport, and "Use collection viewport" puts it back.
 await choose('item-0', 'mobile1');
@@ -256,11 +313,7 @@ check(
   'a story menu choice is saved for that story',
   await waitFor(() => readCollection().items[0].viewport?.name === 'mobile1'),
 );
-check(
-  '… and only it renders at 320',
-  (await allAt(320, ['item-0'])) && (await allAt(600, ['item-1', 'item-2'])),
-  await widths(),
-);
+await verifyWidths('… and only it renders at 320', [320, 600, 600]);
 check(
   '… and its trigger is marked as its own',
   (await itemTrigger('item-0').getAttribute('data-colab-viewport-own')) === '',
@@ -280,7 +333,7 @@ check(
 await back.click();
 await panel.waitFor({ state: 'detached' });
 check('"Use collection viewport" clears its own', await waitFor(noPerStory), readCollection());
-check('… and it renders at 600 again', await allAt(600), await widths());
+await verifyWidths('… and it renders at 600 again', 600);
 check(
   '… and its trigger is no longer marked',
   (await itemTrigger('item-0').getAttribute('data-colab-viewport-own')) === null,
@@ -319,11 +372,9 @@ await applyAll.click();
 await panel.waitFor({ state: 'detached' });
 check('Tablet is applied to all', await waitFor(() => readCollection().viewport?.name === 'tablet' && noPerStory()));
 await page.waitForTimeout(800);
-const w = await widths();
-check(
+await verifyWidths(
   'the story with its own viewport keeps it (320); the others take the collection one (834)',
-  w['item-0'] === 320 && w['item-1'] === 834 && w['item-2'] === 834,
-  w,
+  [320, 834, 834],
 );
 
 check('no page errors', errors.length === 0, errors.list?.() ?? errors);

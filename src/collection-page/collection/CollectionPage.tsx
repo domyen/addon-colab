@@ -27,7 +27,7 @@
  * stories" in any frame's menu), else `STORY_WIDTH`. A frame loads with the matching viewport global
  * in its URL, so only frames whose viewport changes reload.
  *
- * Pins are shown by default. Double-click a paused preview or press I on its title to play and inspect it.
+ * Pins are shown by default. Double-click a paused preview to comment, or press I on its title for Live inspection.
  * On, the thread sidebar on the right (`ThreadSidebar`) is shown and a press on any story starts a
  * thread on the element under the pointer, or on the story as a whole; off, both go (the sidebar's
  * close button does the same). Each frame shows its open threads as pins and their count in its
@@ -104,6 +104,7 @@ import { CanvasZoomControls } from '../canvas/CanvasZoomControls';
 import { useCanvasBackground } from '../canvas/canvas-background';
 import { TemporaryWidth } from '../canvas/TemporaryWidth';
 import { SnapGuides } from '../canvas/SnapGuides';
+import { resizeSpace } from '../canvas/resize-space';
 import { WidthHandle } from '../canvas/WidthHandle';
 import { HeightHandle } from '../canvas/HeightHandle';
 import { CornerHandle } from '../canvas/CornerHandle';
@@ -137,6 +138,8 @@ import { openThreadOrder, stepThread } from '../comments/thread-list';
 import { type Draft, isTyping, useCommentModeKeys, useThreads } from '../comments/use-threads';
 import { isCollectionParked, onCollectionShown, useParked } from '../parked';
 import { frameSizeKey, readFrameSize, rememberFrameSize } from '../frame/frame-size';
+import { storyFrameUrl } from '../frame/frame-url';
+import { currentPhoto, OverviewScope, useOverview, overviewFrame } from '../frame/atlas';
 import { StoryFrame, storyBodyHeight, storyFrameTitles } from '../frame/StoryFrame';
 import { CollectionNameMenu } from './CollectionNameMenu';
 import { CollectionToolbar } from './CollectionToolbar';
@@ -158,6 +161,7 @@ import { FRAME_BORDER, STORY_WIDTH } from './collection-layout';
 
 /** The title bar's minimum height, before the item's ResizeObserver reports its actual size. */
 const HEADER_HEIGHT = 28;
+const RESIZE_TAB = 24;
 /**
  * How long after a viewport is chosen (for one story, or "Apply to all stories") stories are moved out
  * of each other's way as they take their new sizes (they reload, so their heights settle a moment
@@ -192,6 +196,12 @@ const Page = styled.div({
   flexDirection: 'column',
 });
 
+/** Anchor the loading line to the toolbar, independently of the canvas or sidebar. */
+const ToolbarEdge = styled.div({
+  position: 'relative',
+  flex: 'none',
+});
+
 /** The stories and, beside them, the thread sidebar. */
 const Main = styled.div({
   position: 'relative',
@@ -200,15 +210,150 @@ const Main = styled.div({
   display: 'flex',
 });
 
+// This component observes only changes in membership and actual readiness.
+// It never reads geometry during pan, or rerenders the stories as counts change.
+const Progress = styled.div(({ theme }) => ({
+  position: 'absolute',
+  top: '100%',
+  left: 0,
+  right: 0,
+  height: 2,
+  pointerEvents: 'none',
+  zIndex: 3,
+  background: theme.base === 'dark' ? 'rgba(69, 179, 255, 0.24)' : 'rgba(0, 112, 204, 0.16)',
+  '&[hidden]': { display: 'none' },
+  '& > span': {
+    display: 'block',
+    width: '100%',
+    height: '100%',
+    transformOrigin: 'left center',
+    background: theme.base === 'dark' ? '#45b3ff' : '#0070cc',
+  },
+}));
+
+type PreviewCounts = { ready: number; failed: number; total: number };
+
+function CanvasProgress() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [counts, setCounts] = useState<PreviewCounts | null>(null);
+  useLayoutEffect(() => {
+    const canvas = ref.current?.closest('[data-colab-collection]')?.querySelector('[data-colab-canvas]');
+    if (!canvas) return;
+    let timer: number | undefined;
+    let complete: number | undefined;
+    let showing = false;
+    const publish = (next: PreviewCounts) =>
+      setCounts((old) =>
+        old?.total === next.total && old.ready === next.ready && old.failed === next.failed ? old : next,
+      );
+    const cancelComplete = () => {
+      if (complete !== undefined) cancelAnimationFrame(complete);
+      complete = undefined;
+    };
+    const update = () => {
+      const frames = Array.from(canvas.querySelectorAll('[data-colab-in-view]'));
+      const next = { ready: 0, failed: 0, total: frames.length };
+      for (const frame of frames) {
+        const paint = frame.getAttribute('data-colab-paint');
+        if (paint === 'ready' || paint === 'updating') next.ready++;
+        else if (paint === 'error') next.failed++;
+      }
+      if (next.ready + next.failed >= next.total) {
+        window.clearTimeout(timer);
+        timer = undefined;
+        if (showing && next.total) {
+          publish(next);
+          // Commit the completed line for one paint before removing it; the
+          // line has no animated transition (including in reduced motion).
+          complete ??= requestAnimationFrame(() => {
+            complete = requestAnimationFrame(() => {
+              complete = undefined;
+              showing = false;
+              setCounts(null);
+            });
+          });
+        } else {
+          cancelComplete();
+          showing = false;
+          setCounts(null);
+        }
+      } else if (showing) {
+        cancelComplete();
+        publish(next);
+      } else if (timer === undefined) {
+        // Instant warm hits should not flash a loader.
+        timer = window.setTimeout(() => {
+          timer = undefined;
+          showing = true;
+          update();
+        }, 150);
+      }
+    };
+    const watch = new MutationObserver(update);
+    watch.observe(canvas, {
+      childList: true,
+      attributes: true,
+      attributeFilter: ['data-colab-in-view', 'data-colab-paint'],
+      subtree: true,
+    });
+    update();
+    return () => {
+      watch.disconnect();
+      window.clearTimeout(timer);
+      cancelComplete();
+    };
+  }, []);
+  const percent = counts ? (100 * (counts.ready + counts.failed)) / counts.total : 0;
+  return (
+    <Progress
+      ref={ref}
+      data-colab-progress=""
+      hidden={!counts}
+      role="progressbar"
+      aria-label="Collection preview loading"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.floor(percent)}
+      aria-valuetext={
+        counts
+          ? `${counts.ready} of ${counts.total} previews ready${counts.failed ? `, ${counts.failed} unavailable` : ''}`
+          : undefined
+      }
+    >
+      <span aria-hidden style={{ transform: `scaleX(${percent / 100})` }} />
+    </Progress>
+  );
+}
+
 /** A story, placed at its position; the title bar moves it (its buttons and switch keep working). */
 const Item = styled.div(({ theme }) => ({
   position: 'absolute',
   width: 'max-content',
   cursor: 'default',
+  // Titles, notes and controls belong to the collection, not its iframe. Keep
+  // that chrome visible and reserve the body without promising unknown pixels.
+  '[data-colab-progressive] &:has([data-colab-paint="pending"]:not([data-colab-placeholder])):not(:focus-within, [data-selected], [data-moving], [data-inspecting], [data-colab-has-draft], :has([data-colab-pin], [data-colab-draft-pin]))':
+    {
+      '& [data-status]': { visibility: 'hidden', pointerEvents: 'none' },
+    },
+  // When two boxes touch there is no gutter to grab. Reserve a tab in this item's
+  // header, keeping the same focused slider and pointer capture across layout changes.
+  '&[data-tight-right] > [data-colab-width-handle], &[data-tight-below] > [data-colab-height-handle], &[data-tight-corner] > [data-colab-corner-handle]':
+    {
+      top: 0,
+      bottom: 'auto',
+      right: 'auto',
+      width: RESIZE_TAB,
+      height: HEADER_HEIGHT,
+      '&::after': { opacity: 1, '--colab-unzoom': 1 },
+    },
+  '&[data-tight-right] > [data-colab-width-handle]': { left: 0 },
+  '&[data-tight-below] > [data-colab-height-handle]': { left: 'var(--colab-below-tab)' },
+  '&[data-tight-corner] > [data-colab-corner-handle]': { left: 'var(--colab-corner-tab)' },
   '&:focus-within, &[data-selected]': { zIndex: 1 },
   '&[data-moving]': { zIndex: 2, cursor: 'grabbing' },
   '&[data-moving] [data-story-frame] > header, &[data-moving] [data-story-frame-title]': { cursor: 'grabbing' },
-  '& [data-story-frame] > header': { cursor: 'grab', userSelect: 'none' },
+  '& [data-story-frame] > header': { cursor: 'grab', userSelect: 'none', paddingLeft: 'var(--colab-grip-inset)' },
   '& [data-story-frame] > header button': { cursor: 'pointer' },
   '& [data-story-frame-title]': { cursor: 'grab', WebkitUserDrag: 'none' },
   '[data-colab-canvas]:not([data-space],[data-panning],[data-selecting],[data-interacting]) &:has([data-story-frame-title]:hover) [data-story-frame]':
@@ -362,7 +507,7 @@ interface ItemActions {
 /** How one item's frame is sized and what its header's viewport menu says. */
 interface ItemViewport {
   sizeKey: string;
-  measuredWidth?: number;
+  hintKey?: string;
   estimatedHeight?: number;
   /** Width the story is laid out at. */
   width: number;
@@ -389,7 +534,7 @@ interface ItemViewport {
   fromStoryFile: number;
 }
 
-interface CollectionItemProps {
+interface CollectionItemProps extends ReturnType<typeof resizeSpace> {
   item: StoryItem;
   /** Where the story is drawn (its stored, pending, dragged or made-up position). */
   position: Position;
@@ -427,6 +572,9 @@ function sameItemViewport(a: ItemViewport, b: ItemViewport): boolean {
 }
 
 const CollectionItem = memo(function CollectionItem({
+  right,
+  below,
+  corner,
   item,
   position,
   moving = false,
@@ -469,16 +617,31 @@ const CollectionItem = memo(function CollectionItem({
     observer.observe(element);
     return () => observer.disconnect();
   }, [frame.sizeKey, actions]);
+  const belowTab = right === 0 ? RESIZE_TAB : 0;
+  const cornerTab = belowTab + (below === 0 ? RESIZE_TAB : 0);
   return (
     <Item
       ref={ref}
+      data-tight-right={right === 0 ? '' : undefined}
+      data-tight-below={below === 0 ? '' : undefined}
+      data-tight-corner={corner === 0 ? '' : undefined}
       data-colab-item={item.id}
+      data-colab-has-draft={draft?.text.trim() ? '' : undefined}
       data-colab-item-story={item.storyId}
       data-moving={moving ? '' : undefined}
       data-read-only={readOnly ? '' : undefined}
       data-selected={selected ? '' : undefined}
       data-colab-position={`${position.x},${position.y}`}
-      style={{ left: position.x, top: position.y }}
+      style={{
+        left: position.x,
+        top: position.y,
+        ['--colab-right-room' as string]: right + 'px',
+        ['--colab-below-room' as string]: below + 'px',
+        ['--colab-corner-room' as string]: corner + 'px',
+        ['--colab-below-tab' as string]: belowTab + 'px',
+        ['--colab-corner-tab' as string]: cornerTab + 'px',
+        ['--colab-grip-inset' as string]: (readOnly ? 0 : cornerTab + (corner === 0 ? RESIZE_TAB : 0)) + 'px',
+      }}
       data-inspecting={inspecting ? '' : undefined}
       onKeyDownCapture={(event) => {
         if (
@@ -491,11 +654,41 @@ const CollectionItem = memo(function CollectionItem({
         ) {
           event.preventDefault();
           event.stopPropagation();
-          if (inspecting) commentActions.current?.exitInspection?.();
+          // A canceled comment can leave inspection on a frozen story.
+          // The title shortcut still explicitly asks to play that story.
+          if (inspecting && live) commentActions.current?.exitInspection?.();
           else commentActions.current?.pressPreview?.(item.id, false, true);
         }
       }}
       onClickCapture={(event) => {
+        const el = event.target as Element;
+        if (
+          !readOnly &&
+          event.button === 0 &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !el.closest('[data-colab-comment-surface]') &&
+          currentPhoto(el) &&
+          !el.closest('[data-colab-canvas]')?.matches('[data-panning],[data-space],[data-interacting]')
+        ) {
+          if (event.detail === 2 && !event.shiftKey) {
+            const draft = new CustomEvent('colab-image-draft', {
+              cancelable: true,
+              detail: { x: event.clientX, y: event.clientY },
+            });
+            // A photo double-click is only a comment request. A rejected point
+            // (including a second draft) must never fall through to Live inspection.
+            event.preventDefault();
+            event.stopPropagation();
+            const layer = el.closest('[data-status]')?.querySelector('[data-colab-comment-layer]');
+            if (layer?.dispatchEvent(draft) === false)
+              commentActions.current?.pressPreview?.(item.id, false, true, true);
+            return;
+          }
+          commentActions.current?.pressPreview?.(item.id, event.shiftKey, false);
+          return;
+        }
         if (
           event.shiftKey &&
           event.button === 0 &&
@@ -518,24 +711,31 @@ const CollectionItem = memo(function CollectionItem({
       }}
     >
       <StoryFrame
+        itemId={item.id}
         storyId={item.storyId}
         width={previewWidth ?? width}
         height={previewHeight ?? item.height}
         estimatedHeight={frame.estimatedHeight}
         onMeasure={(height) => {
           setNatural(height);
-          if (previewWidth === null && temporaryWidth === undefined) rememberFrameSize(frame.sizeKey, width, height);
+          if (!parked && !live && frame.hintKey && previewWidth === null && temporaryWidth === undefined)
+            rememberFrameSize(frame.hintKey, width, height);
         }}
         viewport={frame.global}
         globals={globals}
         hold={frame.pending}
         inspecting={inspecting}
+        requireReal={openCount > 0 || !!openThread || moving || !!draft}
+        activeComment={!!openThread || !!draft || moving}
+        parkOverview={parked && !!document.querySelector('meta[name="colab-fit"]')}
         overlay={(frame) => (
           <FrameComments
             itemId={item.id}
             storyId={item.storyId}
             storyName={titles.short}
             parked={parked}
+            still={frame.still}
+            renderKey={frame.renderKey}
             iframe={parked ? null : frame.iframe}
             status={frame.status}
             live={live}
@@ -678,17 +878,27 @@ const CollectionItem = memo(function CollectionItem({
   );
 });
 
-export function CollectionPage({
+export function CollectionPage(props: CollectionPageProps) {
+  const wait = useOverview();
+  return (
+    <OverviewScope.Provider value={true}>
+      <LoadedPage {...props} manifestPending={wait} />
+    </OverviewScope.Provider>
+  );
+}
+function LoadedPage({
+  manifestPending,
   collection,
   channel,
   viewports,
   readOnly = false,
   globals,
   onGlobalChange,
-}: CollectionPageProps) {
+}: CollectionPageProps & { manifestPending: boolean }) {
   // Changes this page made, shown until the store's change event brings the collection back.
   const [optimistic, setOptimistic] = useState<{ base: CollectionFile; collection: CollectionFile } | null>(null);
   const parked = useParked(collection.id);
+  const resumed = useRef(false);
   const shown = optimistic && optimistic.base === collection ? optimistic.collection : collection;
   const [live, setLive] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<PageNoticeContent | null>(null);
@@ -766,7 +976,10 @@ export function CollectionPage({
     request();
     // A page kept while a story was shown (`keep-alive.tsx`) is not mounted again when it is shown
     // again, so it asks again: that restores the selection Back brings, and clears the Back target.
-    const offShown = onCollectionShown(request);
+    const offShown = onCollectionShown(() => {
+      if (!isCollectionParked(collection.id)) resumed.current = true;
+      request();
+    });
     return () => {
       channel.off(FRAME_SELECTION, onSelection);
       offShown();
@@ -841,7 +1054,7 @@ export function CollectionPage({
     previousFrames.current = next;
     return next;
     // frameFor reads exactly these.
-  }, [items, own, collectionChoice, options, collection.id]);
+  }, [items, own, collectionChoice, options, collection.id, frameGlobals, manifestPending]);
   function frameFor(
     item: StoryItem,
   ): Omit<ItemViewport, 'applyLabel' | 'appliedEverywhere' | 'autoEverywhere' | 'fromStoryFile'> {
@@ -854,12 +1067,18 @@ export function CollectionPage({
     });
     const fallback = resolveStoryViewport({ story: story ?? undefined, collection: collectionChoice, options });
     const sizeKey = frameSizeKey(collection.id, item.id, item.storyId);
-    const previous = readFrameSize(sizeKey);
+    const width = resolved.width ?? STORY_WIDTH;
+    const path = storyFrameUrl(item.storyId, { viewport: resolved.global, globals: frameGlobals });
+    const signed = overviewFrame(path, width);
+    // Never persist user globals. A signed render carries its own intrinsic
+    // geometry across all collections. Ordinary hints are per item + viewport.
+    const hintKey = frameGlobals ? undefined : sizeKey + JSON.stringify([width, resolved.global]);
+    const previous = hintKey ? readFrameSize(hintKey) : undefined;
     return {
       sizeKey,
-      measuredWidth: previous?.width,
-      estimatedHeight: previous?.height ?? resolved.height,
-      width: (story === undefined ? previous?.width : undefined) ?? resolved.width ?? STORY_WIDTH,
+      hintKey,
+      estimatedHeight: signed?.height ?? (previous?.width === width ? previous.height : resolved.height),
+      width,
       global: resolved.global,
       label: resolved.source === 'view' ? undefined : resolved.label,
       type: resolved.key ? typeOf(resolved.key) : resolved.source === 'view' ? undefined : 'custom',
@@ -870,7 +1089,7 @@ export function CollectionPage({
           : fallback.source === 'collection'
             ? (fallback.label ?? 'Collection')
             : `Auto: ${STORY_WIDTH}px`,
-      pending: story === undefined,
+      pending: manifestPending || (story === undefined && resolved.source !== 'item'),
     };
   }
 
@@ -899,6 +1118,16 @@ export function CollectionPage({
     if (changed) bumpPending();
   }, [collection]);
   useEffect(() => () => cancelAnimationFrame(sizeFrame.current ?? 0), []);
+  // A note can wrap. Use the actual header + note measurements reported
+  // by child layout effects before painting the first automatic row layout.
+  // Subsequent resizes still coalesce through the observer's animation frame.
+  useLayoutEffect(() => {
+    if (sizes.size || !items.some((item) => item.note) || !items.some((item) => !item.position)) return;
+    if (!measuredSizes.current.size || sizeFrame.current === undefined) return;
+    cancelAnimationFrame(sizeFrame.current);
+    sizeFrame.current = undefined;
+    setSizes(new Map(measuredSizes.current));
+  }, [items, sizes]);
   const sizeOf = (item: StoryItem): Size =>
     sizes.get(frames.get(item.id)!.sizeKey) ?? {
       width: (temporary.widths.get(item.id) ?? frames.get(item.id)?.width ?? STORY_WIDTH) + FRAME_BORDER,
@@ -930,7 +1159,10 @@ export function CollectionPage({
     lastLayout.current = { sizes, items, boxes: canvasBoxes };
     if (last.sizes !== sizes && last.items === items) canvasRef.current?.preserveAnchor(last.boxes(), positions);
   });
-  const canvasBounds = useCallback(() => boundsOf(canvasLayout.current.boxes()), []);
+  const canvasBounds = useCallback(
+    () => (manifestPending ? undefined : boundsOf(canvasLayout.current.boxes())),
+    [manifestPending],
+  );
   const canvasOrder = useCallback(() => readingOrder(canvasLayout.current.boxes()), []);
   // Stories as they were before a viewport change, while they are still being moved apart (`reflow`).
   const reflow = useRef<Reflow | null>(null);
@@ -1484,13 +1716,15 @@ export function CollectionPage({
   commentActions.current = {
     ...threadState,
     openThread: threadState.jump,
-    pressPreview: (id, toggle, inspect) => {
+    pressPreview: (id, toggle, inspect, frozen) => {
       actions.current?.select(id, toggle);
       if (inspect) {
-        setLive((current) => (current[id] ? current : { ...current, [id]: true }));
+        if (!frozen) setLive((current) => (current[id] ? current : { ...current, [id]: true }));
         setInspection(id);
         setAnnouncement(
-          'Live inspection. Click a highlighted element to comment. Escape returns control to the story.',
+          frozen
+            ? 'Comment draft. Start typing to take a note.'
+            : 'Live inspection. Click a highlighted element to comment. Escape returns control to the story.',
         );
       }
     },
@@ -1608,7 +1842,7 @@ export function CollectionPage({
       if (revealSelection.current !== itemId || selectedNow.current !== itemId || isCollectionParked(collection.id))
         return;
       revealSelection.current = null;
-      if (!keepView) return focusStory(itemId);
+      if (!keepView && !resumed.current) return focusStory(itemId);
       // A saved camera belongs to the collection. A different deep link in
       // this tab can select an item whose document is still offscreen.
       const story = storyFor(itemId);
@@ -1633,6 +1867,8 @@ export function CollectionPage({
     collection.id,
   );
 
+  const boxes = canvasBoxes();
+  const room = new Map(boxes.map((box) => [box.id, resizeSpace(box, boxes)]));
   const renderItem = (id: string) => {
     const entry = byId.get(id);
     if (!entry) return null;
@@ -1642,6 +1878,7 @@ export function CollectionPage({
         key={frames.get(id)!.sizeKey}
         item={item}
         position={positions.get(id)!}
+        {...room.get(id)!}
         moving={drag?.itemId === id}
         selected={selection.includes(id)}
         frame={frames.get(id)!}
@@ -1664,29 +1901,35 @@ export function CollectionPage({
     );
   };
 
+  const progressive = items.length > 1 && !!document.querySelector('meta[name="colab-fit"]');
   return (
     <Page
+      data-colab-progressive={progressive ? '' : undefined}
       ref={pageRef}
       data-colab-collection={collection.id}
+      data-colab-collection-name={shown.name}
       data-colab-collection-arrangement={arrangementOf(shown.view)}
       data-colab-comment-mode={commentMode ? '' : undefined}
     >
-      <CollectionToolbar
-        name={shown.name}
-        nameMenu={
-          readOnly ? undefined : <CollectionNameMenu channel={channel} currentId={shown.id} name={shown.name} />
-        }
-        description={shown.description}
-        count={items.length}
-        onArrange={readOnly ? undefined : arrange}
-        readOnly={readOnly}
-        commenting={commentMode}
-        onCommentingChange={setCommentMode}
-        openThreads={threadState.threads.filter((thread) => thread.status === 'open').length}
-        globals={onGlobalChange ? toolbar : undefined}
-        globalValues={globals?.values}
-        onGlobalChange={onGlobalChange}
-      />
+      <ToolbarEdge>
+        <CollectionToolbar
+          name={shown.name}
+          nameMenu={
+            readOnly ? undefined : <CollectionNameMenu channel={channel} currentId={shown.id} name={shown.name} />
+          }
+          description={shown.description}
+          count={items.length}
+          onArrange={readOnly ? undefined : arrange}
+          readOnly={readOnly}
+          commenting={commentMode}
+          onCommentingChange={setCommentMode}
+          openThreads={threadState.threads.filter((thread) => thread.status === 'open').length}
+          globals={onGlobalChange ? toolbar : undefined}
+          globalValues={globals?.values}
+          onGlobalChange={onGlobalChange}
+        />
+        {items.length > 0 && <CanvasProgress />}
+      </ToolbarEdge>
       <Main>
         <CanvasSurface
           ref={canvasRef}

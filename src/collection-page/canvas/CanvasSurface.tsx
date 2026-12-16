@@ -65,6 +65,8 @@ import {
 
 /** While the view pans or zooms, stories wait this long after the last move before they boot. */
 const MOVE_SETTLE_MS = 150;
+/** Save a pointer/wheel gesture only after it settles, not once per repaint. */
+const PERSIST_SETTLE_MS = 150;
 /** The arrow keys pan this far (screen px), and with Shift. */
 const KEY_PAN = 50;
 const KEY_PAN_LARGE = 200;
@@ -254,30 +256,63 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
   const paintFrame = useRef<number | null>(null);
   const save = useCallback(() => {
     const view = viewRef.current;
-    if (view === transient.current) return;
+    if (view === transient.current || isCollectionParked(collectionId)) return;
     try {
       sessionStorage.setItem(viewportStorageKey(collectionId), JSON.stringify(view));
     } catch {
       // The camera still works when storage is unavailable.
     }
   }, [collectionId]);
-  const painted = useRef(initial);
-  const paint = useCallback(() => {
-    paintFrame.current = null;
-    const next = viewRef.current;
-    const root = rootRef.current;
-    if (!root || !surfaceRef.current) return;
-    surfaceRef.current.style.transform = transformOf(next);
-    if (next.zoom !== painted.current.zoom) {
-      root.style.setProperty('--colab-unzoom', String(1 / next.zoom));
-      setLevel(next.zoom);
-    }
-    painted.current = next;
-    Object.assign(root.style, gridStyle(next));
-    root.dispatchEvent(new Event(CANVAS_MOVED_EVENT, { bubbles: true }));
-    storyFrameQueue.hold(MOVE_SETTLE_MS);
+  const persist = useRef<{ at: number; timer: number | null }>({ at: 0, timer: null });
+  const flushSave = useCallback(() => {
+    const pending = persist.current;
+    if (pending.timer !== null) window.clearTimeout(pending.timer);
+    pending.timer = null;
     save();
   }, [save]);
+  const scheduleSave = useCallback(() => {
+    const pending = persist.current;
+    pending.at = performance.now() + PERSIST_SETTLE_MS;
+    if (pending.timer !== null) return;
+    const check = () => {
+      const remaining = pending.at - performance.now();
+      if (remaining > 0) pending.timer = window.setTimeout(check, Math.ceil(remaining));
+      else flushSave();
+    };
+    pending.timer = window.setTimeout(check, PERSIST_SETTLE_MS);
+  }, [flushSave]);
+
+  // Do not update an invisible grid. Realign it before showing it again.
+  const paintGrid = useCallback((view: Viewport) => {
+    const root = rootRef.current;
+    if (!root?.hasAttribute('data-dots')) return;
+    const { backgroundSize, backgroundPosition } = gridStyle(view);
+    if (root.style.backgroundSize !== backgroundSize) root.style.backgroundSize = backgroundSize;
+    if (root.style.backgroundPosition !== backgroundPosition) root.style.backgroundPosition = backgroundPosition;
+  }, []);
+  useLayoutEffect(() => paintGrid(viewRef.current), [background.dots, paintGrid]);
+
+  const painted = useRef(initial);
+  const paint = useCallback(
+    (inGesture = false) => {
+      paintFrame.current = null;
+      const next = viewRef.current;
+      const root = rootRef.current;
+      if (!root || !surfaceRef.current) return;
+      surfaceRef.current.style.transform = transformOf(next);
+      if (next.zoom !== painted.current.zoom) {
+        root.style.setProperty('--colab-unzoom', String(1 / next.zoom));
+        setLevel(next.zoom);
+      }
+      painted.current = next;
+      paintGrid(next);
+      root.dispatchEvent(new Event(CANVAS_MOVED_EVENT, { bubbles: true }));
+      if (!isCollectionParked(collectionId)) storyFrameQueue.hold(MOVE_SETTLE_MS);
+      if (inGesture) scheduleSave();
+      else flushSave();
+    },
+    [collectionId, flushSave, paintGrid, scheduleSave],
+  );
   const applyView = useCallback(
     (next: Viewport, defer = false) => {
       fitting.current = false;
@@ -285,7 +320,7 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
       if (current.x === next.x && current.y === next.y && current.zoom === next.zoom) return;
       viewRef.current = next;
       if (defer) {
-        paintFrame.current ??= requestAnimationFrame(paint);
+        paintFrame.current ??= requestAnimationFrame(() => paint(true));
       } else {
         if (paintFrame.current !== null) cancelAnimationFrame(paintFrame.current);
         paint();
@@ -303,17 +338,20 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
   );
   useEffect(() => {
     const flush = () => {
-      if (paintFrame.current !== null) save();
+      if (paintFrame.current !== null || persist.current.timer !== null) flushSave();
     };
+    const host = rootRef.current?.closest('[data-colab-kept]');
+    host?.addEventListener('colab-before-park', flush);
     window.addEventListener('pagehide', flush);
     return () => {
+      host?.removeEventListener('colab-before-park', flush);
       window.removeEventListener('pagehide', flush);
       flush();
       if (move.current) cancelAnimationFrame(move.current.frame);
       if (paintFrame.current !== null) cancelAnimationFrame(paintFrame.current);
       paintFrame.current = null;
     };
-  }, [save]);
+  }, [flushSave]);
 
   const size = useCallback((): Size => {
     const root = rootRef.current;
@@ -433,6 +471,15 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
             box.x <= centre.x && centre.x < box.x + box.width && box.y <= centre.y && centre.y < box.y + box.height,
         );
         if (!anchor) return;
+        // In a progressive grid the point at the centre can be a reserved,
+        // invisible tile. Following it moves stories the reader can already
+        // see when an earlier row shrinks. Anchor only to painted content.
+        const root = rootRef.current;
+        if (
+          root?.closest('[data-colab-progressive]') &&
+          root.querySelector(`[data-colab-item="${CSS.escape(anchor.id)}"] [data-colab-paint="pending"]`)
+        )
+          return;
         const next = after.get(anchor.id);
         if (next && (next.x !== anchor.x || next.y !== anchor.y))
           setView(panBy(view, (anchor.x - next.x) * view.zoom, (anchor.y - next.y) * view.zoom));
@@ -723,6 +770,11 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
     if (isTyping(event.nativeEvent)) return;
     const target = event.target as Element;
     if (target.closest('[role="slider"], [role="menu"], [role="dialog"]')) return;
+    if (event.key === 'Escape' && target instanceof HTMLElement && target.matches('[data-colab-item-grip]')) {
+      // Release the move button so Space can pan on the next drag. Let selection handle Escape too.
+      target.blur();
+      return;
+    }
     if (target === rootRef.current) {
       const step = event.shiftKey ? KEY_PAN_LARGE : KEY_PAN;
       const pan = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[

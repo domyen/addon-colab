@@ -43,11 +43,10 @@ interface CornerHandleProps {
 
 const Hit = styled.div(({ theme }) => ({
   position: 'absolute',
-  right: `calc(${-HANDLE / 2}px * var(--colab-unzoom, 1))`,
-  bottom: `calc(${-HANDLE / 2}px * var(--colab-unzoom, 1))`,
-  width: `calc(${HANDLE}px * var(--colab-unzoom, 1))`,
-  height: `calc(${HANDLE}px * var(--colab-unzoom, 1))`,
-  // Above the edge handles, which it overlaps.
+  left: '100%',
+  top: '100%',
+  width: `min(var(--colab-corner-room, 100%), ${HANDLE}px * var(--colab-unzoom, 1))`,
+  height: `min(var(--colab-corner-room, 100%), ${HANDLE}px * var(--colab-unzoom, 1))`,
   zIndex: 3,
   cursor: 'nwse-resize',
   touchAction: 'none',
@@ -55,10 +54,12 @@ const Hit = styled.div(({ theme }) => ({
   '&::after': {
     content: '""',
     position: 'absolute',
-    right: '50%',
-    bottom: '50%',
-    width: `calc(8px * var(--colab-unzoom, 1))`,
-    height: `calc(8px * var(--colab-unzoom, 1))`,
+    pointerEvents: 'none',
+    boxSizing: 'border-box',
+    top: 0,
+    left: 0,
+    width: 'min(100%, 10px * var(--colab-unzoom, 1))',
+    height: 'min(100%, 10px * var(--colab-unzoom, 1))',
     borderRight: `calc(3px * var(--colab-unzoom, 1)) solid ${theme.color.mediumdark}`,
     borderBottom: `calc(3px * var(--colab-unzoom, 1)) solid ${theme.color.mediumdark}`,
     borderBottomRightRadius: `calc(3px * var(--colab-unzoom, 1))`,

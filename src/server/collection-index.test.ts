@@ -173,7 +173,12 @@ describe('collection CSF stub', () => {
   });
 
   it("drops Storybook's stories-module hot update when its code is unchanged (a collection edited)", async () => {
-    const plugin = collectionVitePlugin(dir);
+    let invalidations = 0;
+    const plugin = collectionVitePlugin(dir, {
+      onStoriesChanged: () => {
+        invalidations++;
+      },
+    });
     let generated = 'const importers = { "./a.stories.ts": () => import("./a.stories.ts") };';
     const server = { pluginContainer: { load: async () => ({ code: generated }) } };
     (plugin.configureServer as (server: unknown) => void)(server);
@@ -181,13 +186,16 @@ describe('collection CSF stub', () => {
     const hot = plugin.handleHotUpdate as (ctx: { file: string }) => unknown;
     // Before the module was ever served there is nothing to compare with.
     expect(hot({ file: STORIES_MODULE_ID })).toBeUndefined();
+    expect(invalidations).toBe(1);
     expect(transform(generated, STORIES_MODULE_ID)).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 0));
     // Same code (a collection file's contents changed): no update, so frozen story frames do not reload.
     await expect(hot({ file: STORIES_MODULE_ID })).resolves.toEqual([]);
+    expect(invalidations).toBe(1);
     // A collection or stories file added: the code changes and the update goes through.
     generated += ' const more = 1;';
     await expect(hot({ file: STORIES_MODULE_ID })).resolves.toBeUndefined();
+    expect(invalidations).toBe(2);
     await expect(hot({ file: STORIES_MODULE_ID })).resolves.toEqual([]);
   });
 });
@@ -308,6 +316,23 @@ describe('collection entries in a static build', () => {
     const [indexer] = await presets().experimental_indexers([], { configType: 'DEVELOPMENT' });
     expect(await indexer!.createIndex(file, { makeTitle })).toHaveLength(1);
     expect(await presets().stories([], { configType: 'DEVELOPMENT' })).toHaveLength(1);
+  });
+
+  it('scopes recursive axe checks only on explicitly configured dev collections', async () => {
+    const plugin = collectionEntryPresets(() => dir);
+    for (const configType of ['DEVELOPMENT', 'PRODUCTION'] as const) {
+      const { plugins } = await plugin.viteFinal(
+        { plugins: [] as unknown[] },
+        { configType, collectionA11y: 'document' },
+      );
+      const { transform } = plugins[0] as { transform: (code: string, id: string) => { code: string } };
+      const { code } = transform('{}', join(dir, 'board.json'));
+      const url = `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+      const mod = await import(/* @vite-ignore */ url);
+      expect(mod.default.parameters.a11y).toEqual(
+        configType === 'DEVELOPMENT' ? { options: { iframes: false } } : undefined,
+      );
+    }
   });
 
   it('publishes valid collections by default and leaves invalid files out', async () => {

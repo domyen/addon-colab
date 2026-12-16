@@ -97,15 +97,18 @@ function install(api: API) {
   const tour = createTour(visible, selectFrame);
   let rendered: string | undefined;
   let active: string | undefined;
+  let transferring: string | undefined;
+  let stamp: { route?: number; selected?: number; render?: number; canvas?: number } = {};
   let clear = () => {};
   const managerFrame = () => document.querySelector<HTMLIFrameElement>('#storybook-preview-iframe');
   channel.on(STORY_CHANGED, () => {
     rendered = undefined;
-    tour.close();
+    if (!transferring || transferring !== active) tour.close();
     clear();
   });
   channel.on(STORY_RENDERED, (storyId: string) => {
     rendered = storyId;
+    if (transferring) stamp.render = Date.now();
   });
 
   async function guide(id: string, expires: number, target: GuideTarget) {
@@ -118,11 +121,30 @@ function install(api: API) {
       if (document.hidden || preview(managerFrame()) !== outer) throw Error('navigation changed');
     };
     const selected = () => api.getUrlState().path === '/story/' + storyId && api.getCurrentStoryData()?.id === storyId;
-    // Tours and draft previews operate only in the current collection.
-    // Never wake a different review or replay an interactive story.
-    if ((target.tour || target.draft) && !selected()) throw Error('navigation changed');
+    // A cross-collection turn must continue the exact route and cursor
+    // already confirmed in this visible manager. A bare show cannot switch.
+    const step = target.tour;
+    const transfer = step?.transfer;
+    let promoted = false;
+    const source = api.getCurrentStoryData()?.id;
+    if (step && transfer) {
+      const canvas = outer.querySelector<HTMLElement>('[data-colab-kept]:not([inert]) [data-colab-canvas]');
+      if (
+        !canvas ||
+        canvas.dataset.colabCollectionId !== transfer.source ||
+        source !== rendered ||
+        selected() ||
+        document.hidden ||
+        api.getUrlState().path !== '/story/' + source ||
+        new URL(outer.URL).searchParams.get('id') !== source
+      )
+        throw Error('navigation changed');
+      tour.transfer(step, canvas);
+      stamp = { route: Date.now() };
+      transferring = id;
+    } else if ((target.tour || target.draft) && !selected()) throw Error('navigation changed');
     const wait = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await new Promise((resolve) => setTimeout(resolve, transfer ? 4 : 40));
       check();
     };
     check();
@@ -155,12 +177,24 @@ function install(api: API) {
         // The current collection can already be rendered. Never skip validation.
         if (!target.tour || arrived || rendered !== storyId) await wait();
         check();
-        if (target.tour && !selected()) throw Error('navigation changed');
+        if (target.tour && !selected() && (!transfer || api.getCurrentStoryData()?.id !== source))
+          throw Error('navigation changed');
         if (!selected()) {
           if (arrived) throw Error('navigation changed');
           continue;
         }
+        if (!arrived && transfer && step && collectionId) {
+          stamp.selected = Date.now();
+          const next = step.stops.find((s) => s.pinId === transfer.destination);
+          const host = outer.querySelector<HTMLElement>('[data-colab-kept="' + CSS.escape(collectionId) + '"][inert]');
+          if (host && next) {
+            const detail = { item: next.itemId, promoted: false };
+            host.dispatchEvent(new CustomEvent('colab-tour-promote', { detail }));
+            promoted = detail.promoted;
+          }
+        }
         arrived = true;
+        if (promoted) break;
         if (
           rendered === storyId &&
           (collectionId || storyRendered(outer)) &&
@@ -178,7 +212,7 @@ function install(api: API) {
     }
     const stillSelected = () => {
       check();
-      if (!selected() || rendered !== storyId) throw Error('navigation changed');
+      if (!selected() || (!promoted && rendered !== storyId)) throw Error('navigation changed');
     };
     let doc = outer;
     let inner: HTMLIFrameElement | null = null;
@@ -194,8 +228,27 @@ function install(api: API) {
         canvas = outer.querySelector('[data-colab-kept]:not([inert]) [data-colab-canvas]');
       } while (!canvas || canvas.dataset.colabCollectionId !== collectionId);
       if (target.tour) {
-        const timing = { managerReceived, frameReady: 0, firstVisible: 0, settled: 0 };
-        const stop = await tour.show(canvas, target.tour, expires, stillSelected, timing);
+        if (transfer) stamp.canvas = Date.now();
+        const timing = { ...(transfer ? stamp : {}), managerReceived, frameReady: 0, firstVisible: 0, settled: 0 };
+        const stop = await tour.show(
+          canvas,
+          target.tour,
+          expires,
+          stillSelected,
+          timing,
+          promoted
+            ? async () => {
+                // Show the real frame immediately. Acknowledge only after the
+                // native renderer and the preview URL agree and geometry still matches.
+                while (rendered !== storyId || new URL(outer.URL).searchParams.get('id') !== storyId) {
+                  await wait();
+                  stillSelected();
+                }
+                promoted = false;
+                Object.assign(timing, stamp);
+              }
+            : undefined,
+        );
         stillSelected();
         return {
           ok: true,
@@ -220,6 +273,7 @@ function install(api: API) {
         if (!holder.querySelector('iframe')) {
           if (holder.hasAttribute('data-story-frame-live')) throw Error('frame unavailable');
           focus(holder.getBoundingClientRect());
+          holder.dispatchEvent(new Event('colab-wake', { bubbles: true }));
         }
         while (holder.dataset.storyFrameStatus !== 'ready') {
           await wait();
@@ -314,6 +368,7 @@ function install(api: API) {
   const socket = new WebSocket('ws://' + location.host + '/__colab-guide');
   const reset = () => {
     active = undefined;
+    transferring = undefined;
     tour.close();
     clear();
   };
@@ -332,7 +387,11 @@ function install(api: API) {
     }
     const { id, expires, target } = message;
     active = id;
-    const response = await guide(id, expires, target).catch((error) => ({ ok: false, error: error.message }));
+    const response = await guide(id, expires, target).catch((error) => {
+      if (transferring === id) tour.close();
+      return { ok: false, error: error.message };
+    });
+    if (transferring === id) transferring = undefined;
     if (active === id && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, ...response }));
   };
 }

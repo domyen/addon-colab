@@ -100,13 +100,24 @@ export function startGuide(server: Server, port: number, resolve: (args: unknown
         if (peer !== chosen) return;
         if (target.tour && reply.ok) {
           const found = target.tour.stops.find((s) => s.pinId === reply.pinId && s.itemId === reply.itemId);
-          if (!found || (target.tour.pinId && target.tour.pinId !== found.pinId)) return finish('not confirmed');
+          if (
+            !found ||
+            (found.collectionId && found.collectionId !== target.collectionId) ||
+            (target.tour.transfer && found.pinId !== target.tour.transfer.destination) ||
+            (target.tour.pinId && target.tour.pinId !== found.pinId)
+          )
+            return finish('not confirmed');
           stop = { pinId: found.pinId, itemId: found.itemId };
           if (target.tour.session && reply.timing) {
             const { managerReceived, frameReady, firstVisible, settled } = reply.timing;
             const stamps = [received, managerReceived, frameReady, firstVisible, settled, Date.now()];
-            if (stamps.every((stamp, i) => Number.isSafeInteger(stamp) && (!i || stamp >= stamps[i - 1])))
+            if (stamps.every((stamp, i) => Number.isSafeInteger(stamp) && (!i || stamp >= stamps[i - 1]))) {
               timing = { received, managerReceived, frameReady, firstVisible, settled };
+              for (const name of ['route', 'selected', 'render', 'canvas']) {
+                const value = reply.timing[name];
+                if (Number.isSafeInteger(value) && value >= managerReceived && value <= settled) timing[name] = value;
+              }
+            }
           }
         }
         if (

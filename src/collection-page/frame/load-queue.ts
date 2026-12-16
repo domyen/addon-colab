@@ -1,96 +1,83 @@
-/**
- * Boots story frames a few at a time, so a page with many frames does not start every Storybook
- * preview at once. Mirrors the load queue of Storybook 11's review page (`previewScheduler.ts`):
- * a task waits in the queue until a slot is free, then holds the slot until it is released (its story
- * has rendered, failed, or the frame left the viewport) or a deadline passes, whichever comes first.
- */
-
+/** One shared boot slot. A frame releases it after React commits readiness,
+ * cancellation or error (including StoryFrame's own load timeout). A wall-clock
+ * deadline in this queue would start a second document while the first boots. */
 interface LoadQueueOptions {
-  /** Frames booting at the same time. */
   concurrency?: number;
-  /** A started task gives its slot back after this long even if it never settles (ms). */
-  settleTimeout?: number;
-  /** For tests. */
+  /** Batch passive mounts so selection and visibility can settle first. */
+  batch?: boolean;
   setTimer?: (callback: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
 }
 
+export type LoadPriority = 'focus' | 'adjacent' | 'zoom' | 'visible';
+const rank = { focus: 0, adjacent: 1, zoom: 2, visible: 3 };
+
 export interface LoadHandle {
-  /** Starts the task now if it is still queued, even when every slot is taken. */
-  forceStart: () => void;
-  /** Gives the slot back (or leaves the queue). Safe to call more than once. */
+  prioritize: (priority: LoadPriority) => void;
   release: () => void;
 }
 
 export interface LoadQueue {
-  /** Queues `start`; it runs (synchronously, if a slot is free) once the task gets a slot. */
   enqueue: (start: () => void) => LoadHandle;
-  /**
-   * Starts nothing new for the next `ms` (each call restarts the wait), then catches up. Called while
-   * the page scrolls: booting a story runs on the page's main thread (the frames are same-origin),
-   * so loads wait until scrolling pauses and the scroll stays smooth. Running loads are not touched.
-   */
   hold: (ms: number) => void;
-  /** Counts, for tests and debugging. */
   stats: () => { active: number; queued: number };
 }
-
-const DEFAULT_CONCURRENCY = 3;
-const DEFAULT_SETTLE_TIMEOUT = 1500;
 
 interface Task {
   start: () => void;
   state: 'queued' | 'started' | 'released';
-  deadline?: unknown;
+  priority: LoadPriority;
 }
 
 export function createLoadQueue({
-  concurrency = DEFAULT_CONCURRENCY,
-  settleTimeout = DEFAULT_SETTLE_TIMEOUT,
+  concurrency = 1,
+  batch = false,
   setTimer = (callback, ms) => setTimeout(callback, ms),
   clearTimer = (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
 }: LoadQueueOptions = {}): LoadQueue {
   let active = 0;
   const queue: Task[] = [];
-  /** Set while `hold` is in effect: the timer that ends it. */
   let holdTimer: unknown;
+  let pending: unknown;
 
-  const startTask = (task: Task) => {
-    task.state = 'started';
-    active += 1;
-    task.deadline = setTimer(() => release(task), settleTimeout);
-    task.start();
-  };
-
-  const drain = () => {
-    if (holdTimer !== undefined) return;
-    while (active < concurrency && queue.length > 0) startTask(queue.shift()!);
-  };
-
-  const release = (task: Task) => {
-    if (task.state === 'released') return;
-    if (task.state === 'started') {
-      clearTimer(task.deadline);
-      active -= 1;
-    } else {
-      queue.splice(queue.indexOf(task), 1);
+  function drain() {
+    while (active < concurrency && queue.length) {
+      // FIFO within a priority, including tour leases issued in ring order.
+      const next = queue.reduce((a, b) => (rank[a.priority] <= rank[b.priority] ? a : b));
+      if (holdTimer !== undefined && next.priority !== 'focus') return;
+      queue.splice(queue.indexOf(next), 1);
+      next.state = 'started';
+      active++;
+      next.start();
     }
-    task.state = 'released';
-    drain();
+  }
+  const schedule = () => {
+    if (!queue.length || active >= concurrency) return;
+    if (!batch) return drain();
+    if (pending === undefined)
+      pending = setTimer(() => {
+        pending = undefined;
+        drain();
+      }, 0);
   };
-
   return {
     enqueue(start) {
-      const task: Task = { start, state: 'queued' };
+      const task: Task = { start, state: 'queued', priority: 'visible' };
       queue.push(task);
-      drain();
+      schedule();
       return {
-        forceStart: () => {
+        prioritize(priority) {
           if (task.state !== 'queued') return;
-          queue.splice(queue.indexOf(task), 1);
-          startTask(task);
+          task.priority = priority;
+          schedule();
         },
-        release: () => release(task),
+        release() {
+          if (task.state === 'released') return;
+          if (task.state === 'started') active--;
+          else queue.splice(queue.indexOf(task), 1);
+          task.state = 'released';
+          schedule();
+        },
       };
     },
     hold(ms) {
@@ -100,9 +87,8 @@ export function createLoadQueue({
         drain();
       }, ms);
     },
-    stats: () => ({ active, queued: queue.length }),
+    stats: () => ({ active: active, queued: queue.length }),
   };
 }
 
-/** The queue every story frame on the page shares. */
-export const storyFrameQueue = createLoadQueue();
+export const storyFrameQueue = createLoadQueue({ batch: true });

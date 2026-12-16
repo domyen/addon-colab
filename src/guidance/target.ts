@@ -26,7 +26,7 @@ const anchor = z.union([
   ]),
 ]);
 
-export type TourStop = { pinId: string; itemId: string; storyId: string };
+export type TourStop = { collectionId?: string; pinId: string; itemId: string; storyId: string };
 export type Tour = {
   action: 'show' | 'next' | 'previous' | 'end';
   session?: string;
@@ -34,6 +34,7 @@ export type Tour = {
   resolved?: string[];
   pinId?: string;
   stops: TourStop[];
+  transfer?: { source: string; destination: string };
 };
 export type GuideTarget = {
   tour?: Tour;
@@ -49,6 +50,62 @@ export async function resolveGuide(
   index: Record<string, IndexEntry>,
   store: Pick<CollectionStore, 'get'>,
 ): Promise<GuideTarget> {
+  // Only a foreground session may declare a second collection. Recheck both
+  // files on every turn so missing pins fail and resolved ones can be skipped.
+  if (Array.isArray(args) && args[0] === 'route') {
+    const [, first, action, a, pin, session, from, second, b] = z
+      .tuple([
+        z.literal('route'),
+        key,
+        z.enum(['show', 'next', 'previous', 'end']),
+        z.string(),
+        z.string(),
+        z.string().uuid(),
+        z.string(),
+        key,
+        z.string(),
+      ])
+      .parse(args);
+    if (first === second || a.length + b.length > 650) throw Error('Invalid route');
+    const sections = await Promise.all(
+      [
+        [first, a],
+        [second, b],
+      ].map(([cid, list]) => resolveGuide(['tour', cid, 'next', list, ''], index, store)),
+    );
+    const stops = sections.flatMap((section) =>
+      section.tour!.stops.map((s) => ({ ...s, collectionId: section.collectionId! })),
+    );
+    const resolved = sections.flatMap((section) => section.tour!.resolved ?? []);
+    const ids = stops.map((s) => s.pinId);
+    if (stops.length > 20 || new Set(ids).size !== ids.length) throw Error('Invalid route');
+    const source = ids.indexOf(from);
+    if (action === 'show' ? !pin || from : pin || source < 0) throw Error('Invalid cursor');
+    let at = action === 'show' ? ids.indexOf(pin) : source;
+    if (action === 'next' || action === 'previous') {
+      const direction = action === 'next' ? 1 : -1;
+      do {
+        at += direction;
+      } while (stops[at] && resolved.includes(ids[at]!));
+    }
+    const dest = stops[at];
+    if (!dest || (action !== 'end' && resolved.includes(dest.pinId))) throw Error('Invalid stop');
+    const origin = stops[source]?.collectionId;
+    const collectionId = dest.collectionId;
+    return {
+      storyId: collectionStoryId(collectionId),
+      collectionId,
+      tour: {
+        session,
+        action,
+        from,
+        pinId: pin || undefined,
+        stops,
+        resolved,
+        ...(origin && origin !== collectionId ? { transfer: { source: origin, destination: dest.pinId } } : {}),
+      },
+    };
+  }
   const [kind, id, ...rest] = z.array(z.string()).max(7).parse(args);
   function check(storyId: string, collection: boolean) {
     const entry = index[storyId];

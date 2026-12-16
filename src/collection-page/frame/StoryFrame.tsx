@@ -1,6 +1,6 @@
 /**
  * One story in its own iframe (`iframe.html?id=…&viewMode=story`), cheap enough to put many on a page:
- * - it loads only when near the viewport, through a shared queue that boots a few frames at a time,
+ * - it loads only when near the viewport, through a shared queue that boots one frame at a time,
  *   and unloads when far away, leaving a placeholder of the same size;
  * - it is frozen by default (`freeze=finished`: animations finished and paused, no interaction);
  *   once frozen, element pickers can see into it (`paused-frame.ts`; the iframe is then marked
@@ -22,9 +22,14 @@ import { stableMeasurement } from './frame-size';
 import { type FrameStatus, hasIframe, readPreviewStatus } from './frame-status';
 import { measureNaturalStoryHeight, storyFrameUrl, storyManagerUrl } from './frame-url';
 import { type LoadHandle, type LoadQueue, storyFrameQueue } from './load-queue';
+import { createFrozenUpdateGate, FROZEN_UPDATE } from './frozen-update';
+import { watchLiveUpdates } from './live-update';
 import { rememberPlaybackScroll } from './playback-scroll';
 import { openPausedFrame } from './paused-frame';
+import { overviewFrame, PhotoLayer, usePhoto, useProfileCover } from './atlas';
+import { TourSlot, LiveOnly, ReturnFrames } from '../keep-alive';
 import { useNearViewport } from './use-near-viewport';
+import { rememberPaused } from './paused-return';
 import { listenToStory } from '../canvas/frame-input';
 import { forwardZoomWheel } from './zoom-wheel';
 
@@ -32,13 +37,16 @@ import { forwardZoomWheel } from './zoom-wheel';
 const PLACEHOLDER_HEIGHT = 160;
 const LOAD_TIMEOUT_MS = 20_000;
 const MIN_BODY_HEIGHT = 40;
-
 /** The height a frame's body is drawn at: `height` when given, else the story's measured height. */
 export function storyBodyHeight(height: number | undefined, measured: number | undefined): number {
   return Math.max(MIN_BODY_HEIGHT, height ?? measured ?? PLACEHOLDER_HEIGHT);
 }
 
 interface StoryFrameProps {
+  itemId?: string;
+  requireReal?: boolean;
+  activeComment?: boolean;
+  parkOverview?: boolean;
   storyId: string;
   /** Width of the story in CSS pixels. */
   width: number;
@@ -113,6 +121,8 @@ interface StoryFrameOverlayProps {
   /** The story's iframe while one is mounted (it unmounts when the frame is far away). */
   iframe: HTMLIFrameElement | null;
   status: FrameStatus;
+  still?: boolean;
+  renderKey?: string;
 }
 
 interface IndexEntry {
@@ -138,6 +148,10 @@ export function storyFrameTitles(storyId: string, story?: { title: string; name:
 const SCROLL_STYLE_ID = 'colab-story-frame-scroll';
 
 export function StoryFrame({
+  itemId,
+  requireReal = false,
+  activeComment = false,
+  parkOverview = false,
   storyId,
   width,
   height,
@@ -167,16 +181,15 @@ export function StoryFrame({
   const rootRef = useRef<HTMLDivElement>(null);
   const [iframeElement, setIframeElement] = useState<HTMLIFrameElement | null>(null);
   const handleRef = useRef<LoadHandle | null>(null);
-  const classic = useNearViewport(rootRef);
+  const slot = React.useContext(TourSlot);
+  const retained = React.useContext(ReturnFrames);
+  const protectedOnly = React.useContext(LiveOnly);
+  const liveOnly = protectedOnly || !!(!slot && retained && itemId && !retained.has(itemId));
+  const { near: classic, visible } = useNearViewport(rootRef, !!slot);
   const [load, setLoad] = useState<{ key: string; status: FrameStatus }>({ key: '', status: { kind: 'idle' } });
-  const [lastReady, setLastReady] = useState<{
-    key: string;
-    storyId: string;
-    src: string;
-    width: number;
-    height: number;
-  }>();
-  const [measured, setMeasured] = useState<number | undefined>(undefined);
+  const [measurement, setMeasurement] = useState<{ size: string; height: number }>();
+  const size = JSON.stringify([storyId, width, viewport, globals]);
+  const measured = measurement?.size === size ? measurement.height : undefined;
   /** Bumped to reload the iframe (Retry). */
   const [boot, setBoot] = useState(0);
   const [live, setLive] = useState(liveProp);
@@ -212,9 +225,15 @@ export function StoryFrame({
 
   const src = storyFrameUrl(storyId, { live, base: document.baseURI, viewport, globals });
 
-  const key = src + '#' + boot;
+  const [acceptUpdate] = useState(createFrozenUpdateGate);
+  const [refresh, setRefresh] = useState<{
+    serial: number;
+    previous?: { key: string; src: string; size: string; height: number };
+  }>({ serial: 0 });
+  const key = src + '#' + boot + ':' + refresh.serial;
   // Only a requested paused tour destination may boot ahead of the camera.
   // The manager aborts this lease on cancellation, departure or timeout.
+  const [prefetch, setPrefetch] = useState(false);
   const [tourLease, setTourLease] = useState<AbortSignal>();
   useEffect(() => {
     const root = rootRef.current;
@@ -222,13 +241,18 @@ export function StoryFrame({
     const wake = (event: Event) => {
       const signal = (event as CustomEvent<AbortSignal>).detail;
       if (!signal || signal.aborted || typeof signal.addEventListener !== 'function') return;
+      setPrefetch(event.type === 'colab-tour-next');
       setTourLease(signal);
       signal.addEventListener('abort', () => setTourLease((current) => (current === signal ? undefined : current)), {
         once: true,
       });
     };
     root.addEventListener('colab-tour-wake', wake);
-    return () => root.removeEventListener('colab-tour-wake', wake);
+    root.addEventListener('colab-tour-next', wake);
+    return () => {
+      root.removeEventListener('colab-tour-wake', wake);
+      root.removeEventListener('colab-tour-next', wake);
+    };
   }, [live]);
   const touring = !!tourLease && !tourLease.aborted && !live;
   // Preserve a ready, unchanged paused document while this ordered review
@@ -252,7 +276,59 @@ export function StoryFrame({
     return () => root.removeEventListener('colab-tour-hold', retain);
   }, [readyForTour, key]);
   const keep = readyForTour && retainedTour?.key === key && !retainedTour.signal.aborted;
-  const near = classic || touring || keep;
+  const frozenSrc = live ? storyFrameUrl(storyId, { base: document.baseURI, viewport, globals }) : src;
+  const photo = usePhoto(
+    rootRef,
+    // Keep an existing frozen layer strictly as a noninteractive cover
+    // through the first Live render. Never capture a Live document.
+    frozenSrc,
+    width,
+    height ?? measured,
+    live || !!selected || requireReal || !!inspecting || touring,
+    !protectedOnly && !slot && !hold && !fit && !boot && !(live && load.key === key && load.status.kind === 'ready'),
+    visible,
+  );
+  const covered = useRef(false);
+  const [keyboardFocus, setKeyboardFocus] = useState(false);
+  const focused = keyboardFocus || selected || inspecting || activeComment || live || (touring && !prefetch);
+  const started = load.key === key && load.status.kind !== 'idle' && load.status.kind !== 'queued';
+  // Use hysteresis for already mounted documents, never for issuing new work.
+  // A Live document or an active draft must survive a pan outside the canvas.
+  const eligible = visible || (started && (classic || live || activeComment || inspecting));
+  // An incoming canvas is inert under the outgoing paint, but may boot
+  // visible stories through the same queue before input ownership changes.
+  const incoming = parkOverview && !!rootRef.current?.closest('[data-colab-incoming]');
+  // Reversing a pan must not enqueue the same frozen story again. Keep a
+  // bounded set of measured rows without a compatible image. Closer zooms
+  // also keep the ordinary spatial margin and the existing return allowance.
+  const signedGeometry = itemId || overlay ? overviewFrame(frozenSrc, width) : undefined;
+  const [recent, setRecent] = useState(false);
+  const canRemember = !!itemId && !!signedGeometry && readyForTour && !photo && !slot && !liveOnly;
+  useLayoutEffect(() => {
+    const canvas = rootRef.current?.closest('[data-colab-canvas]');
+    if (!canRemember || !canvas) return;
+    return rememberPaused(canvas, setRecent, width * (height ?? measured ?? signedGeometry.height));
+  }, [canRemember, key, width, height, measured, signedGeometry]);
+  const retainedPause = readyForTour && ((canRemember && recent) || (photo?.needsStory && (classic || parkOverview)));
+  // A real renderer is already usable. Prepare a returning signed
+  // projection underneath it, including every visible detail strip.
+  const [prepared, setPrepared] = useState<string>();
+  const target = photo?.photo;
+  const targetKey = target && (target.band?.strips[0]?.key ?? target.cacheKey);
+  const preparing = visible && !parkOverview && readyForTour && photo && !photo.wake && !keep && targetKey !== prepared;
+  useLayoutEffect(() => {
+    if (!readyForTour && prepared) setPrepared(undefined);
+  }, [readyForTour, prepared]);
+  const near = liveOnly
+    ? (live || activeComment) && load.key === key && load.status.kind === 'ready'
+    : slot
+      ? !live && slot.itemId === itemId && slot.storyId === storyId
+      : (eligible &&
+          (!parkOverview || incoming || readyForTour || live) &&
+          (!photo || photo.wake || (visible && readyForTour && (!target || preparing)))) ||
+        touring ||
+        keep ||
+        retainedPause;
   const failed = load.key === key && (load.status.kind === 'error' || load.status.kind === 'missing');
   const status: FrameStatus = !near
     ? { kind: 'idle' }
@@ -260,14 +336,10 @@ export function StoryFrame({
       ? load.status
       : { kind: hold ? 'idle' : 'queued' };
   const mounted = near && hasIframe(status);
-  // Never carry a previous story across an item change, or keep offscreen frames alive.
-  const retained = near && lastReady?.storyId === storyId && lastReady.key !== key ? lastReady : undefined;
-
   useEffect(() => {
     if (!near) {
       // A jump back must not let the evicted iframe's ready status release its new queue slot.
       setLoad((current) => (current.key ? { key: '', status: { kind: 'idle' } } : current));
-      setLastReady(undefined);
       return;
     }
     if (hold) return;
@@ -279,9 +351,15 @@ export function StoryFrame({
       handleRef.current = null;
     };
   }, [near, hold, queue, key]);
+  // Refresh a reviewed story ahead of passive replacements. A second
+  // edit can arrive with an entire overview still waiting for its turn.
+  const reviewing = !!refresh.previous && requireReal;
   useEffect(() => {
-    if (touring && !hold) handleRef.current?.forceStart();
-  }, [touring, hold, key]);
+    if (!near || hold) return;
+    handleRef.current?.prioritize(
+      focused ? 'focus' : slot || touring || reviewing ? 'adjacent' : photo?.zoomTarget ? 'zoom' : 'visible',
+    );
+  }, [focused, touring, reviewing, slot, near, hold, key, queue, photo?.zoomTarget]);
 
   useEffect(() => {
     if (status.kind === 'ready' || status.kind === 'missing' || status.kind === 'error') handleRef.current?.release();
@@ -292,7 +370,7 @@ export function StoryFrame({
     const timer = setTimeout(() => {
       setLoad((current) =>
         current.key === key && current.status.kind === 'loading'
-          ? { key, status: { kind: 'error', message: 'The story took too long to load', detail: '' } }
+          ? { key, status: { kind: 'error', message: 'The story took too long to load', detail: '', timedOut: true } }
           : current,
       );
     }, LOAD_TIMEOUT_MS);
@@ -377,13 +455,14 @@ export function StoryFrame({
             !current() ||
             readPreviewStatus(previewDoc).kind !== 'ready' ||
             !root?.hasChildNodes() ||
+            (covered.current && previewDoc.fonts.status !== 'loaded') ||
             root.getAttribute('aria-busy') === 'true'
           )
             return null;
           return measureNaturalStoryHeight(previewDoc, iframe);
         },
         (next) => {
-          setMeasured(next);
+          setMeasurement({ size, height: next });
           onMeasureRef.current?.(next);
           publish({ kind: 'ready' });
         },
@@ -407,6 +486,7 @@ export function StoryFrame({
       const life = new AbortController();
       previewDoc.defaultView?.addEventListener('pagehide', leaving, { signal: life.signal });
       previewDoc.fonts.addEventListener('loadingdone', measurement.sample);
+      previewDoc.fonts.addEventListener('loadingerror', measurement.sample, { signal: life.signal });
       let resize: number | undefined;
       disposeMeasurement = () => {
         if (resize !== undefined) cancelAnimationFrame(resize);
@@ -455,13 +535,83 @@ export function StoryFrame({
       closePaused?.();
       iframe.removeEventListener('load', attach);
     };
-  }, [mounted, iframeElement, key, fixedHeight, live, src, storyId, width]);
+  }, [mounted, iframeElement, key, fixedHeight, live, src, storyId, width, size]);
 
   const retry = useCallback(() => setBoot((value) => value + 1), []);
 
   const titles = storyFrameTitles(storyId, story);
-  const bodyHeight = storyBodyHeight(height, measured ?? estimatedHeight);
+  const bodyHeight = storyBodyHeight(height, measured ?? photo?.height ?? estimatedHeight ?? measurement?.height);
   const ready = status.kind === 'ready';
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  useLayoutEffect(() => {
+    setUnconfirmed(false);
+    if (!ready || !live || !iframeElement || iframeElement.src !== src) return;
+    return watchLiveUpdates(iframeElement, setUnconfirmed);
+  }, [ready, live, iframeElement, src]);
+
+  const reloadLive = () => {
+    const doc = iframeElement?.contentDocument;
+    if (!live || !unconfirmed || !doc || doc.URL !== src) return;
+    scroll.current = { storyId, restore: rememberPlaybackScroll(doc) };
+    retry();
+  };
+
+  // Vite hot updates on an already frozen document use the normal queue.
+  // Retain its keyed node as a labelled, inert outgoing layer until the
+  // replacement has rendered. Never copy pixels, or retain it across a
+  // story, viewport, layout or playback change.
+  useLayoutEffect(() => {
+    if (!mounted || live || !iframeElement || !iframeElement.closest('[data-colab-canvas]')) return;
+    const update = (event: Event) => {
+      if (!iframeElement.hasAttribute('data-story-frame-iframe') || iframeElement.src !== src) return;
+      if (!acceptUpdate(event, itemId, src)) return;
+      setRefresh((current) => ({
+        serial: current.serial + 1,
+        previous: ready ? { key, src, size, height: bodyHeight } : current.previous,
+      }));
+    };
+    iframeElement.addEventListener(FROZEN_UPDATE, update);
+    return () => iframeElement.removeEventListener(FROZEN_UPDATE, update);
+  }, [mounted, live, iframeElement, ready, key, src, size, bodyHeight, itemId, acceptUpdate]);
+  const previous = refresh.previous;
+  // A parked host can temporarily be the inert handoff surface during
+  // decorator teardown. Keep only its existing visible cover, never a boot.
+  const handingOff =
+    parkOverview && visible && !liveOnly && !slot && !!rootRef.current?.closest('[data-colab-handoff]');
+  const retiring =
+    (near || handingOff) &&
+    !failed &&
+    !ready &&
+    previous?.src === src &&
+    previous.size === size &&
+    previous.height === bodyHeight
+      ? previous
+      : undefined;
+  useLayoutEffect(() => {
+    if (previous && !retiring)
+      setRefresh((current) => (current.previous === previous ? { serial: current.serial } : current));
+  }, [previous, retiring]);
+  const overview = !ready && !failed && !retiring ? photo?.photo : undefined;
+  const outgoing = photo?.previous;
+  const prior =
+    visible && near && !failed && !ready && !retiring && !parkOverview && !live && !inspecting ? outgoing : undefined;
+  useLayoutEffect(() => {
+    if (outgoing && !prior) outgoing.done();
+  }, [outgoing, prior]);
+  const cover = useProfileCover(
+    overview,
+    key,
+    visible && !parkOverview && !live && !ready && !failed && !retiring && !prior,
+  );
+  const layer = overview ?? prior?.photo ?? cover?.photo;
+  covered.current = !!layer || !!refresh.previous;
+  const incomingPhoto = preparing ? target : overview;
+  const renderKey = overlay && signedGeometry?.levels[0]?.key;
+  // A declared height, this exact document's last measurement, or compatible signed
+  // CSS dimensions can stand in for pixels. Never turn a loose viewport estimate into
+  // a rectangle that would promise the wrong size, or cover a usable foreground layer.
+  const exactHeight = height ?? measured ?? signedGeometry?.height;
+  const placeholder = !!itemId && !live && !ready && !failed && !retiring && !layer && exactHeight === bodyHeight;
   useLayoutEffect(() => {
     if (!near || failed || scroll.current?.storyId !== storyId) scroll.current = null;
     if (ready && scroll.current && iframeElement?.contentDocument && iframeElement.src === src) {
@@ -476,29 +626,27 @@ export function StoryFrame({
       iframeElement.inert = false;
     };
   }, [iframeElement, inspecting]);
-  useLayoutEffect(() => {
-    if (ready) setLastReady({ key, storyId, src, width, height: bodyHeight });
-  }, [ready, key, storyId, src, width, bodyHeight]);
-  const showRetained = !!retained && !ready;
-  // Also on an iframe change: the cleanup above makes the iframe that was being inspected interactive again.
-  useLayoutEffect(() => {
-    rootRef.current?.querySelector('[data-story-frame-retained]')?.setAttribute('inert', '');
-  }, [showRetained, retained?.key, iframeElement]);
-  const layers = [
-    ...(showRetained ? [{ ...retained, stale: true }] : []),
-    ...(mounted ? [{ key, src, width, height: bodyHeight, stale: false }] : []),
-  ];
-
   return (
-    <div ref={rootRef}>
+    <div
+      ref={rootRef}
+      data-colab-paused-return={canRemember && recent ? '' : undefined}
+      data-colab-in-view={visible ? '' : undefined}
+      data-colab-placeholder={placeholder ? '' : undefined}
+      data-colab-paint={
+        prior || retiring || cover ? 'updating' : ready || overview ? 'ready' : failed ? 'error' : 'pending'
+      }
+      onFocusCapture={() => setKeyboardFocus(true)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setKeyboardFocus(false);
+      }}
+    >
       <StoryFrameView
         storyId={storyId}
         title={titles.short}
         fullTitle={titles.full}
         href={storyManagerUrl(storyId, document.baseURI)}
-        width={showRetained ? retained.width : width}
-        bodyHeight={showRetained ? retained.height : bodyHeight}
-        retaining={showRetained}
+        width={width}
+        bodyHeight={bodyHeight}
         note={note}
         live={live}
         inspecting={inspecting}
@@ -506,6 +654,7 @@ export function StoryFrame({
         onLiveChange={toggleLive}
         onRemove={onRemove}
         onRetry={retry}
+        onReloadLive={live && ready && unconfirmed ? reloadLive : undefined}
         onOpenStory={onOpenStory}
         onSelect={onSelect}
         selected={selected}
@@ -515,31 +664,75 @@ export function StoryFrame({
         noteMode={noteMode}
         fit={fit}
         headerActions={headerActions}
-        overlay={overlay?.({ iframe: ready ? iframeElement : null, status })}
+        overview={!!layer || !!retiring}
+        placeholder={placeholder}
+        stableChrome={!!itemId}
+        overlay={overlay?.({
+          iframe: ready ? iframeElement : null,
+          status,
+          still: !!overview && !cover,
+          renderKey: cover ? undefined : renderKey,
+        })}
       >
-        {layers.map((layer) => (
+        {[
+          incomingPhoto && (
+            <PhotoLayer
+              key={incomingPhoto.row.levels[0]!.key}
+              photo={incomingPhoto}
+              preparing={!!preparing}
+              onReady={preparing ? () => setPrepared(targetKey) : cover?.done}
+            />
+          ),
+          cover && <PhotoLayer key={cover.photo.row.levels[0]!.key} photo={cover.photo} dpr={cover.dpr} previous />,
+          prior && <PhotoLayer key="style" photo={prior.photo} previous />,
+        ]}
+        {retiring && (
           <iframe
-            key={layer.key}
-            ref={layer.stale ? null : setIframeElement}
-            src={layer.src}
+            key={retiring.key}
+            src={retiring.src}
+            aria-hidden
+            tabIndex={-1}
+            data-colab-retiring=""
             title={titles.full}
-            data-story-frame-iframe={layer.stale ? undefined : ''}
-            data-story-frame-retained={layer.stale ? '' : undefined}
-            aria-hidden={layer.stale || !ready ? true : undefined}
-            tabIndex={!layer.stale && ready && live && !inspecting ? undefined : -1}
-            style={{
-              position: 'absolute',
-              inset: 0,
-              width: layer.width,
-              height: layer.height,
-              ...(layer.stale
-                ? { filter: 'saturate(0.35)', pointerEvents: 'none' }
-                : ready
-                  ? {}
-                  : { visibility: 'hidden', pointerEvents: 'none' }),
+            style={{ position: 'absolute', inset: 0, visibility: 'visible', pointerEvents: 'none' }}
+            ref={(el) => {
+              if (el) {
+                el.inert = true;
+                el.removeAttribute('data-story-frame-open');
+              }
             }}
           />
-        ))}
+        )}
+        {(retiring || prior || cover) && (
+          <span
+            role="status"
+            style={{
+              position: 'absolute',
+              top: 8,
+              left: 8,
+              zIndex: 1,
+              transform: 'scale(clamp(1, var(--colab-unzoom, 1), 1.5))',
+              transformOrigin: 'top left',
+              background: '#27272a',
+              color: '#fff',
+              padding: '4px 8px',
+              borderRadius: 4,
+              pointerEvents: 'none',
+            }}
+          >
+            Previous · Updating…
+          </span>
+        )}
+        {mounted && (
+          <iframe
+            key={key}
+            ref={setIframeElement}
+            src={src}
+            title={titles.full}
+            data-story-frame-iframe=""
+            tabIndex={live && ready && !inspecting ? undefined : -1}
+          />
+        )}
       </StoryFrameView>
     </div>
   );

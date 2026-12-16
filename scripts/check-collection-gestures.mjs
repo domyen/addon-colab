@@ -53,6 +53,34 @@ try {
   await root.locator('iframe[data-story-frame-open]').waitFor();
   await settle();
   await drag('hover before any click');
+
+  // The preceding drag put the item at y=0. Start fully in view so focus need not reveal it.
+  await root.locator('[data-colab-zoom=fit]').click();
+  await settle();
+  // KEY-02. Keep ordinary keyboard activation on buttons. Escape explicitly releases the grip.
+  const item = root.locator('[data-colab-item]');
+  const grip = item.locator('[data-colab-item-grip]');
+  const position = async () => (await item.getAttribute('data-colab-position')).split(',').map(Number);
+  const initial = await position();
+  const before = await state();
+  await grip.focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Shift+ArrowDown');
+  await settle();
+  const moved = await position();
+  const nudged = await state();
+  check(
+    'keyboard grip moves only the item',
+    moved[0] === initial[0] + 10 && moved[1] === initial[1] + 50 && before.x === nudged.x && before.y === nudged.y,
+    { initial, moved, before, nudged },
+  );
+  await page.keyboard.press('Escape');
+  check(
+    'Escape releases the grip without focusing the whole canvas',
+    await root.evaluate((r) => r.ownerDocument.activeElement !== r && !r.querySelector('[data-colab-item-grip]:focus')),
+  );
+  await drag('first Space drag after grip Escape');
+  check('panning leaves the nudged item in place', String(await position()) === String(moved));
   const at = await hover();
   await page.mouse.click(at.x, at.y);
   await settle();
@@ -119,6 +147,69 @@ try {
   check(
     'Live button keeps click and keyboard activation',
     (await button.evaluate((b) => b.parentElement.dataset.count)) === '2' && !(await state()).hand,
+  );
+  // The edge fixture is 2 CSS px from the iframe boundary, the click another 2 px inside the button.
+  await button.evaluate((b) => {
+    Object.assign(b.parentElement.style, { left: 'auto', top: '3px', right: '2px' });
+    b.parentElement.dataset.count = '0';
+  });
+  await field.click();
+  const handle = item.locator('[data-colab-width-handle]');
+  const rail = await handle.boundingBox();
+  const body = await frame.boundingBox();
+  const box = await button.boundingBox();
+  const x = box.x + box.width - 2;
+  const y = box.y + box.height / 2;
+  const distance = body.x + body.width - x;
+  const owner = await frame.evaluate((f, distance) => {
+    const rect = f.getBoundingClientRect();
+    const b = f.contentDocument.querySelector('#activate');
+    const buttonRect = b.getBoundingClientRect();
+    const cy = buttonRect.y + buttonRect.height / 2;
+    const parentHit = f.ownerDocument.elementFromPoint(rect.right - distance, rect.y + cy);
+    return {
+      parent: parentHit === f ? 'frame' : parentHit?.outerHTML.slice(0, 120),
+      child: f.contentDocument.elementFromPoint(rect.width - distance, cy) === b,
+    };
+  }, distance);
+  const camera = await state();
+  const count = () => button.evaluate((b) => Number(b.parentElement.dataset.count));
+  console.log('KEY-02 edge', JSON.stringify({ rail, body, box, x, y, distance, owner }));
+  await page.screenshot({ path: (process.env.OUT ?? '.') + '/edge-hit.png' });
+  check(
+    'edge point is inside the Live button in both documents',
+    Math.abs(distance - 4) < 0.5 && owner.parent === 'frame' && owner.child,
+    { distance, owner },
+  );
+  await page.mouse.click(x, y);
+  const clicked = await state();
+  check(
+    'edge click activates once without resizing, moving the camera or commenting',
+    (await count()) === 1 &&
+      camera.x === clicked.x &&
+      camera.y === clicked.y &&
+      !(await root.locator('[data-colab-draft]').count()) &&
+      (await frame.boundingBox()).width === body.width,
+  );
+  await page.keyboard.press('Space');
+  check('Space still activates the Live button', (await count()) === 2 && !(await state()).hand);
+  check(
+    'full 12px width rail sits outside the child',
+    rail.x >= body.x + body.width && Math.abs(rail.width - 12) < 0.5,
+    { rail, body },
+  );
+  const width = await handle.getAttribute('aria-valuenow');
+  await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(rail.x + rail.width / 2 + 35, rail.y + rail.height / 2, { steps: 4 });
+  await root.locator('[data-colab-width-label]').waitFor({ timeout: 3000 });
+  check('outward drag reaches the slider', Number(await handle.getAttribute('aria-valuenow')) > Number(width));
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await settle();
+  check(
+    'Escape restores the width without another child click',
+    (await handle.getAttribute('aria-valuenow')) === width && (await count()) === 2,
   );
   check('no page errors', errors.length === 0, errors);
 } finally {

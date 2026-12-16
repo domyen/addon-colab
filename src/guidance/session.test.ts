@@ -93,3 +93,27 @@ it('times the operator handoff separately and treats a retried timestamp as the 
     resolutionEnd: expect.any(Number),
   });
 });
+it('requires an acknowledgement from the collection that owns each destination', async () => {
+  const output = vi.fn();
+  const write = vi.fn(async () => true);
+  const ack = (pinId: string, collectionId: string) => ({
+    ok: true,
+    visible: true,
+    collectionId,
+    stop: { pinId, itemId: 'item' },
+  });
+  const send = vi.fn<Parameters<typeof tourSession>[2]>(async () => ack('a', 'demo'));
+  const route = tourSession('demo', 'a', send, write, output, false, { id: 'other', list: 'b,c' });
+  await route.step(show);
+  expect(send.mock.calls[0]![0].slice(7)).toEqual(['other', 'b,c']);
+  send.mockResolvedValueOnce(ack('b', 'demo'));
+  await route.step(next);
+  expect(write).not.toHaveBeenCalled();
+  expect(output.mock.calls.at(-1)?.[0]).toMatchObject({ error: 'not confirmed' });
+  send.mockResolvedValueOnce(ack('b', 'other'));
+  await route.step({ ...next, seq: 3 });
+  expect(output.mock.calls.at(-1)?.[0]).toMatchObject({ pin: 'b', collectionId: 'other', confirmed: true });
+  await Promise.resolve();
+  expect(write).toHaveBeenCalledExactlyOnceWith('a');
+  expect(() => tourSession('demo', 'a', send, write, output, false, { id: 'other', list: 'a,c' })).toThrow();
+});
