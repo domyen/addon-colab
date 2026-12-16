@@ -1869,6 +1869,7 @@ function LoadedPage({
       data-colab-progressive={progressive ? '' : undefined}
       ref={pageRef}
       data-colab-collection={collection.id}
+      data-colab-collection-name={shown.name}
       data-colab-collection-arrangement={arrangementOf(shown.view)}
       data-colab-comment-mode={commentMode ? '' : undefined}
     >

@@ -127,11 +127,14 @@ export function parkLiveEnabled(o: Pick<Options, 'host' | 'port' | 'configType'>
   return process.env.COLAB_PARK_LIVE === '1' && o.configType === 'DEVELOPMENT' && o.host === '127.0.0.1' && !!o.port;
 }
 
-// Keep Storybook's native preparing surface and status visible. During an owned
-// collection handoff, match its background to the outgoing canvas instead of
-// flashing Storybook's default white. Outside CoLab handoffs the rule is inert.
-const HANDOFF_STYLE =
-  '<style>body.sb-show-preparing-story:has(>[data-colab-handoff])>.sb-preparing-story.sb-wrapper{background-color:var(--colab-handoff-fill,revert-layer)}</style>';
+// Storybook hides every user-rendered body child while preparing. During
+// a CoLab-owned transition, the leased real pixels remain the visual cover.
+// Preserve Storybook's own preparing status for accessibility and leave its
+// normal loading surface untouched for all other navigation.
+const HANDOFF_STYLE = `<style>
+body.sb-show-preparing-story:has(>[data-colab-handoff])>:is([data-colab-handoff],[data-colab-handoff-shield]){display:block}
+body.sb-show-preparing-story:has(>[data-colab-handoff])>.sb-preparing-story.sb-wrapper{background-color:var(--colab-handoff-fill,revert-layer);opacity:0;pointer-events:none}
+</style>`;
 
 // Paused story frames stop JavaScript animations too, including loops that hold the browser's timer
 // functions from before Storybook's freezer replaced them. Must run before any module, so it goes

@@ -39,10 +39,12 @@ interface Handoff {
   target: string;
   stop: () => void;
   retarget: (story: string) => void;
+  identify: (name: string | undefined) => void;
   reveal?: () => void;
   dispose?: () => void;
 }
 const HANDOFF_TIMEOUT_MS = 1400;
+const HANDOFF_FEEDBACK_MS = 100;
 const HANDOFF = Symbol.for('storybook-addon-colab/collection-handoff');
 interface HandoffState {
   installed?: boolean;
@@ -68,8 +70,27 @@ export function installCollectionHandoff(channel: ChannelLike): void {
     const cover = state.cover;
     // Even a return to the source has a gap between the selection event
     // and the decorator mounting. Keep its paint leased through that gap.
-    if (state.nextStory) cover?.retarget(state.nextStory);
-    else cover?.stop();
+    if (!state.nextStory) {
+      cover?.stop();
+      return;
+    }
+    if (cover) {
+      cover.retarget(state.nextStory);
+      return;
+    }
+    if (!document.querySelector('meta[name="colab-fit"]')) return;
+    const pages = [...hosts()];
+    const target = pages.find(([key]) => collectionStoryId(key) === state.nextStory)?.[1];
+    if (target?.container.querySelector('[data-colab-photo], [data-story-frame-status="ready"] iframe')) return;
+    const current = pages.find(
+      ([key, host]) =>
+        collectionStoryId(key) !== state.nextStory &&
+        !host.container.hasAttribute(PARKED_ATTRIBUTE) &&
+        host.container.querySelector('[data-colab-collection-state="ready"]'),
+    )?.[1];
+    // Storybook can paint its native preparing screen before the old story's
+    // cleanup runs. Lease the old paint at selection time on a cold switch.
+    if (current) keepPaint(current, state.nextStory);
   });
   channel.on(STORY_MISSING, (id: unknown) => {
     if (id === state.cover?.target) state.cover?.stop();
@@ -88,20 +109,68 @@ function keepPaint(from: Host, target: string) {
     ?.style.getPropertyValue('--colab-canvas-fill');
   if (fill) bodyStyle.setProperty(fillProperty, fill);
   const shield = document.createElement('div');
-  shield.setAttribute('aria-hidden', 'true');
+  shield.dataset.colabHandoffShield = '';
   Object.assign(shield.style, { position: 'fixed', inset: '0', zIndex: '2147483647' });
+  const toolbar = container.querySelector<HTMLElement>('[data-colab-collection-toolbar]');
+  const toolbarStyle = getComputedStyle(toolbar ?? document.body);
+  const labelColor = toolbarStyle.color;
+  const labelBackground = toolbarStyle.backgroundColor;
+  const labelBorder = toolbarStyle.borderBottom;
+  const labelHeight = toolbar?.getBoundingClientRect().height || 40;
+  const status = document.createElement('div');
+  status.dataset.colabHandoffStatus = '';
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-atomic', 'true');
+  status.hidden = true;
+  // Replace the outgoing title row only while it is acting as a visual cover.
+  // No fixed-height placeholder or white wash over the old, usable pixels.
+  Object.assign(status.style, {
+    position: 'absolute',
+    inset: '0 0 auto',
+    minHeight: `${labelHeight}px`,
+    boxSizing: 'border-box',
+    padding: '10px 16px',
+    background: labelBackground,
+    borderBottom: labelBorder,
+    color: labelColor,
+    font: '13px/20px system-ui',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  });
+  shield.appendChild(status);
   document.body.appendChild(shield);
+  let statusName: string | undefined;
+  const updateStatus = () => {
+    const message = statusName ? `Opening ${statusName}…` : 'Opening collection…';
+    if (status.textContent !== message) status.textContent = message;
+  };
+  const showStatus = () => {
+    status.hidden = false;
+    updateStatus();
+  };
   container.dataset.colabHandoff = '';
+  container.setAttribute('inert', '');
+  container.setAttribute('aria-hidden', 'true');
   container.style.visibility = '';
   container.style.position = 'relative';
   container.style.zIndex = '2147483646';
   const task: Handoff = {
     from,
     target,
+    identify: (name) => {
+      statusName = name;
+      if (!status.hidden) updateStatus();
+    },
     retarget: (story) => {
       // A second sidebar click outran the incoming canvas. Keep the
       // last real paint and disconnect the abandoned page's observer.
       task.target = story;
+      statusName = undefined;
+      status.hidden = true;
+      status.textContent = '';
+      clearTimeout(feedback);
+      feedback = setTimeout(showStatus, HANDOFF_FEEDBACK_MS);
       const abandon = task.reveal;
       task.reveal = undefined;
       abandon?.();
@@ -122,27 +191,17 @@ function keepPaint(from: Host, target: string) {
       container.style.zIndex = '';
       // A reversal already returned input ownership to this same host.
       if (container.hasAttribute(PARKED_ATTRIBUTE)) container.style.visibility = 'hidden';
+      else {
+        container.removeAttribute('inert');
+        container.removeAttribute('aria-hidden');
+      }
       shield.remove();
       task.reveal?.();
       if (task.dispose) task.dispose();
       else if (from.retained && container.hasAttribute(PARKED_ATTRIBUTE)) render(from);
     },
   };
-  const feedback = setTimeout(() => {
-    const label = document.createElement('span');
-    label.textContent = 'Loading collection…';
-    Object.assign(label.style, {
-      position: 'absolute',
-      top: '12px',
-      right: '12px',
-      padding: '6px 10px',
-      background: '#27272a',
-      color: '#fff',
-      borderRadius: '6px',
-      font: '13px system-ui',
-    });
-    shield.appendChild(label);
-  }, 180);
+  let feedback = setTimeout(showStatus, HANDOFF_FEEDBACK_MS);
   // The outgoing view is inert. Always expose a slow or failed destination
   // so the user can navigate, retry, or pan out of an empty viewport.
   let timer = setTimeout(task.stop, HANDOFF_TIMEOUT_MS);
@@ -388,19 +447,40 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
         '[data-colab-collection-state]:not([data-colab-collection-state="loading"])',
       );
       if (!shell) return;
+      handoff.identify(shell.querySelector<HTMLElement>('[data-colab-collection-name]')?.dataset.colabCollectionName);
       const hasImage = () =>
         Array.from(shell.querySelectorAll<HTMLImageElement>('img[data-colab-photo]')).some(
           (img) => img.complete && img.naturalWidth,
         );
       if (!hasImage()) {
         if (
-          shell.querySelector('[data-colab-item]') &&
-          !shell.querySelector(
+          shell.getAttribute('data-colab-collection-state') !== 'ready' ||
+          shell.querySelector('[data-colab-collection-message="empty"]') ||
+          shell.querySelector(
             '[data-story-frame-status="ready"] iframe, [data-story-frame-status="error"], [data-story-frame-status="missing"]',
           )
-        )
+        ) {
+          handoff.stop();
           return;
-        handoff.stop();
+        }
+        // A correctly sized shell is useful independently of its first iframe or image.
+        // Wait a frame so viewport membership settles and a warm image can win.
+        if (geometryPaint === undefined && shell.querySelector('[data-colab-in-view][data-colab-placeholder]')) {
+          geometryPaint = requestAnimationFrame(() => {
+            geometryPaint = undefined;
+            if (hasImage()) {
+              revealWhenPaintable();
+              return;
+            }
+            const visible = Array.from(shell.querySelectorAll('[data-colab-in-view]'));
+            if (
+              shell.isConnected &&
+              visible.length &&
+              visible.every((frame) => frame.matches('[data-colab-placeholder], [data-colab-paint="error"]'))
+            )
+              handoff.stop();
+          });
+        }
         return;
       }
       // A cache hit may have a decoded source but a newly inserted
@@ -417,10 +497,12 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
       }
     };
     let paint: number | undefined;
+    let geometryPaint: number | undefined;
     const observer = new MutationObserver(revealWhenPaintable);
     handoff.reveal = () => {
       observer.disconnect();
       if (paint !== undefined) cancelAnimationFrame(paint);
+      if (geometryPaint !== undefined) cancelAnimationFrame(geometryPaint);
       container.removeEventListener('load', revealWhenPaintable, true);
       delete container.dataset.colabIncoming;
       if (transition.nextStory === collectionStoryId(key)) activate();
@@ -437,6 +519,8 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
         'data-colab-photo',
         'data-colab-in-view',
         'data-colab-paint',
+        'data-colab-placeholder',
+        'data-colab-collection-name',
         'data-selected',
       ],
     });
