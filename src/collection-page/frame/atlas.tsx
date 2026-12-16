@@ -288,7 +288,7 @@ function prepareCover(row: Row, level: Level, signal: AbortSignal) {
           await image.decode();
           if (signal.aborted || !unchanged() || !row.levels.includes(level)) return;
           const key = coverKey(level);
-          decoded.store(key, image, bytes, true);
+          decoded.store(key, image, bytes, true, index?.largeDecodedCache ? undefined : level.key);
           decoded.release(key);
           stored = true;
         } finally {
@@ -305,9 +305,34 @@ function prepareCover(row: Row, level: Level, signal: AbortSignal) {
 // Keep painted projections through a pan. Foreground requests can reclaim
 // idle leases with a compatible cover when the ordinary LRU runs out.
 const idleProjections = new Set<() => void>();
-function reservePixels(bytes: number, optional: boolean) {
+function reservePixels(bytes: number, optional: boolean, distanceFloor = -Infinity) {
   if (decoded.reserve(bytes, optional)) return true;
   if (optional) return false;
+  // Keep the closest sharp layers, especially compound strip surfaces.
+  // Insertion order alone can evict the very next returning tile.
+  if (!index?.largeDecodedCache) {
+    // A parked page can share the same source as an active page. Give
+    // up the parked lease first. Never trade a nearer layer for a guess.
+    const entries = [...leadEntries].filter((e) => e.canCompact());
+    const byDistance = entries.map((e) => {
+      const v = e.root.getBoundingClientRect(),
+        b = e.frame.getBoundingClientRect();
+      return {
+        e,
+        d: e.row.band
+          ? -1
+          : e.root.closest('[data-colab-parked]')
+            ? Infinity
+            : Math.max(v.left - b.right, b.left - v.right, v.top - b.bottom, b.top - v.bottom),
+      };
+    });
+    for (const { e, d } of byDistance.sort((a, b) => b.d - a.d)) {
+      if (d <= distanceFloor) break;
+      e.releaseIdle();
+      if (decoded.reserve(bytes)) return true;
+    }
+    return false;
+  }
   for (const release of idleProjections) {
     release();
     if (decoded.reserve(bytes)) return true;
@@ -319,9 +344,10 @@ async function decode(
   signal: AbortSignal,
   overview: boolean,
   lead = false,
+  cached?: { blob: Blob; distance: number },
 ) {
   const bytes = level.cols * level.rows * 4;
-  if (!reservePixels(bytes, lead)) throw Error();
+  if (!reservePixels(bytes, lead, cached && Math.max(0, cached.distance) + 50)) throw Error();
   const image = new Image();
   try {
     const fetchImage = () =>
@@ -344,7 +370,7 @@ async function decode(
         },
         signal,
       );
-    const blob = await (lead ? fetchImage() : requests.run(signal, fetchImage));
+    const blob = cached?.blob ?? (await (lead ? fetchImage() : requests.run(signal, fetchImage)));
     if (signal.aborted) throw Error();
     const load = async () => {
       image.src = URL.createObjectURL(blob);
@@ -352,7 +378,7 @@ async function decode(
       if (signal.aborted || !unchanged() || level.cols !== image.naturalWidth || level.rows !== image.naturalHeight)
         throw Error();
     };
-    await (lead ? load() : work.run(signal, load));
+    await (lead || cached ? load() : work.run(signal, load));
 
     if (signal.aborted || !unchanged()) throw Error();
     return decoded.store(level.key, image, bytes, overview);
@@ -383,7 +409,17 @@ const dormant = { wake: false };
 const updates = new Map<(hitsOnly?: boolean) => void, Element>();
 let task = 0;
 const observers = new Map<Element, { count: number; observer: MutationObserver }>();
-type LeadEntry = { root: Element; frame: HTMLElement; row: Row; sync: (hitsOnly?: boolean) => void };
+type LeadEntry = {
+  root: Element;
+  frame: HTMLElement;
+  row: Row;
+  sync: (hitsOnly?: boolean) => void;
+  releaseIdle: () => void;
+  canCompact: () => boolean;
+  compacted: () => Level | undefined;
+  signal: AbortSignal;
+  restore: () => void;
+};
 const leadEntries = new Set<LeadEntry>();
 const leadPosition = new WeakMap<Element, { x: number; z: number; direction: number }>();
 let leadTimer: ReturnType<typeof setTimeout> | undefined;
@@ -461,7 +497,69 @@ function warmLeadingPreview(root: Element, remaining = 0, slots = 16) {
         warmLeadingPreview(root, left, slots - 1);
     });
 }
+// At the ordinary budget the full row can exceed the decoded cache.
+// Restore only an already verified, compressed hit at the identical zoom.
+// No fetch or document boot. One decode at a time uses the normal budget.
+let warming = false;
+function warmReturn(root: Element, slots = 3) {
+  if (
+    warming ||
+    index?.largeDecodedCache ||
+    !unchanged() ||
+    root.hasAttribute('data-colab-tour-mode') ||
+    root.closest('[inert],[data-colab-parked]')
+  )
+    return;
+  const v = root.getBoundingClientRect();
+  let best: { e: LeadEntry; level: Level; blob: Blob; distance: number } | undefined;
+  for (const e of leadEntries) {
+    if (e.root !== root) continue;
+    const level = e.compacted();
+    if (!level || !e.row.levels.includes(level)) continue;
+    const blob = cache.peek(level.key);
+    if (!blob || level.rows * level.cols * 4 > 12 * 1024 * 1024) continue;
+    const b = e.frame.getBoundingClientRect();
+    const distance = Math.max(v.left - b.right, b.left - v.right);
+    if (
+      b.bottom <= v.top ||
+      b.top >= v.bottom ||
+      distance > v.width * 1.3 ||
+      Math.abs(b.width / e.frame.offsetWidth - level.zoom) > 0.00025 ||
+      (best && distance >= best.distance)
+    )
+      continue;
+    best = { e, level, blob, distance };
+  }
+  if (!best) return;
+  const { e, level } = best;
+  warming = true;
+  void decode(level, e.signal, false, false, best)
+    .then(() => {
+      try {
+        if (!e.signal.aborted && unchanged() && e.row.levels.includes(level) && e.compacted() === level) e.restore();
+      } finally {
+        decoded.release(level.key);
+      }
+    })
+    .then(
+      () => {
+        warming = false;
+        if (slots > 1) warmReturn(root, slots - 1);
+      },
+      () => {
+        warming = false;
+      },
+    );
+}
+let returnScheduled = false;
 function queueLeadingPreview(root: Element) {
+  if (index && !index.largeDecodedCache && !returnScheduled) {
+    returnScheduled = true;
+    requestAnimationFrame(() => {
+      returnScheduled = false;
+      warmReturn(root);
+    });
+  }
   if (!index?.largeDecodedCache) return;
   leadOwner = root;
   if (leadTimer) return;
@@ -831,7 +929,20 @@ export function usePhoto(
     };
     const release = observe(root);
     updates.set(sync, root);
-    const leadEntry = { root, frame: el, row, sync };
+    const leadEntry = {
+      root,
+      frame: el,
+      row,
+      sync,
+      releaseIdle,
+      signal: lifetime.signal,
+      canCompact: () => !!photo && photo.cacheKey === photo.level.key && !superseded && !intent.current,
+      compacted: () =>
+        photo && photo.cacheKey !== photo.level.key && !superseded && !loading ? photo.level : undefined,
+      restore: () => {
+        if (!superseded && reuse()) present(intent.current);
+      },
+    };
     leadEntries.add(leadEntry);
     const expired = (style = false) => {
       if (index && (!key || row.levels.some((l) => l.key === key)) && (!photo || row.levels.includes(photo.level)))

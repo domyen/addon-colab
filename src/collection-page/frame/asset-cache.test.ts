@@ -94,3 +94,18 @@ it('cancels an obsolete fetch only when the last canvas leaves and allows immedi
   await Promise.all([expect(a).rejects.toThrow('obsolete'), expect(b).rejects.toThrow('obsolete'), c]);
   expect(cache.bytes).toBe(3);
 });
+
+it('keeps the only compact fallback while its full image is mounted, inside the same byte limit', () => {
+  const cache = new DecodedImages(10);
+  expect(cache.reserve(9)).toBe(true);
+  cache.store('large', { src: 'blob:large' } as HTMLImageElement, 9);
+  expect(cache.reserve(1)).toBe(true);
+  cache.store('small', { src: 'blob:small' } as HTMLImageElement, 1, true, 'large');
+  cache.release('small');
+  expect(cache.reserve(1)).toBe(false);
+  expect(cache.acquire('small')).toBe('blob:small');
+  cache.release('large');
+  expect(cache.reserve(9)).toBe(true);
+  expect(cache.peek('large')).toBeUndefined();
+  expect(cache.peek('small')?.src).toBe('blob:small');
+});

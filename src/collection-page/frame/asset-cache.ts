@@ -5,6 +5,9 @@ export class AssetCache {
   private pending = new Map<string, { job: Promise<Blob>; controller: AbortController; readers: number }>();
   private size = 0;
   constructor(readonly limit: number) {}
+  peek(key: string) {
+    return this.entries.get(key);
+  }
   get bytes() {
     return this.size;
   }
@@ -66,7 +69,14 @@ export class AssetCache {
 export class DecodedImages {
   private images = new Map<
     string,
-    { image: HTMLImageElement; bytes: number; users: number; overview: boolean; retired?: boolean }
+    {
+      image: HTMLImageElement;
+      bytes: number;
+      users: number;
+      overview: boolean;
+      fallbackFor?: string;
+      retired?: boolean;
+    }
   >();
   private used = 0;
   constructor(private limit: number) {}
@@ -90,7 +100,13 @@ export class DecodedImages {
       for (const overview of [false, true]) {
         for (const [key, entry] of this.images) {
           if (needed <= 0) break;
-          if (!entry.users && entry.overview === overview) {
+          // The compact copy lets a mounted large image release its lease
+          // without leaving an empty stage. Keep the pair swappable.
+          if (
+            !entry.users &&
+            entry.overview === overview &&
+            !(entry.fallbackFor && this.images.get(entry.fallbackFor)?.users)
+          ) {
             victims.push(key);
             needed -= entry.bytes;
           }
@@ -133,13 +149,13 @@ export class DecodedImages {
     entry.users++;
     return entry.image.src;
   }
-  store(key: string, image: HTMLImageElement, bytes: number, overview = false) {
+  store(key: string, image: HTMLImageElement, bytes: number, overview = false, fallbackFor?: string) {
     const existing = this.acquire(key);
     if (existing) {
       this.discard(bytes, image.src);
       return existing;
     }
-    this.images.set(key, { image, bytes, users: 1, overview });
+    this.images.set(key, { image, bytes, users: 1, overview, fallbackFor });
     return image.src;
   }
   release(key: string) {
