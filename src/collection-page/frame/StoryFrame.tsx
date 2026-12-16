@@ -169,6 +169,13 @@ export function StoryFrame({
   const handleRef = useRef<LoadHandle | null>(null);
   const classic = useNearViewport(rootRef);
   const [load, setLoad] = useState<{ key: string; status: FrameStatus }>({ key: '', status: { kind: 'idle' } });
+  const [lastReady, setLastReady] = useState<{
+    key: string;
+    storyId: string;
+    src: string;
+    width: number;
+    height: number;
+  }>();
   const [measured, setMeasured] = useState<number | undefined>(undefined);
   /** Bumped to reload the iframe (Retry). */
   const [boot, setBoot] = useState(0);
@@ -253,10 +260,14 @@ export function StoryFrame({
       ? load.status
       : { kind: hold ? 'idle' : 'queued' };
   const mounted = near && hasIframe(status);
+  // Never carry a previous story across an item change, or keep offscreen frames alive.
+  const retained = near && lastReady?.storyId === storyId && lastReady.key !== key ? lastReady : undefined;
+
   useEffect(() => {
     if (!near) {
       // A jump back must not let the evicted iframe's ready status release its new queue slot.
       setLoad((current) => (current.key ? { key: '', status: { kind: 'idle' } } : current));
+      setLastReady(undefined);
       return;
     }
     if (hold) return;
@@ -465,6 +476,19 @@ export function StoryFrame({
       iframeElement.inert = false;
     };
   }, [iframeElement, inspecting]);
+  useLayoutEffect(() => {
+    if (ready) setLastReady({ key, storyId, src, width, height: bodyHeight });
+  }, [ready, key, storyId, src, width, bodyHeight]);
+  const showRetained = !!retained && !ready;
+  // Also on an iframe change: the cleanup above makes the iframe that was being inspected interactive again.
+  useLayoutEffect(() => {
+    rootRef.current?.querySelector('[data-story-frame-retained]')?.setAttribute('inert', '');
+  }, [showRetained, retained?.key, iframeElement]);
+  const layers = [
+    ...(showRetained ? [{ ...retained, stale: true }] : []),
+    ...(mounted ? [{ key, src, width, height: bodyHeight, stale: false }] : []),
+  ];
+
   return (
     <div ref={rootRef}>
       <StoryFrameView
@@ -472,8 +496,9 @@ export function StoryFrame({
         title={titles.short}
         fullTitle={titles.full}
         href={storyManagerUrl(storyId, document.baseURI)}
-        width={width}
-        bodyHeight={bodyHeight}
+        width={showRetained ? retained.width : width}
+        bodyHeight={showRetained ? retained.height : bodyHeight}
+        retaining={showRetained}
         note={note}
         live={live}
         inspecting={inspecting}
@@ -492,16 +517,29 @@ export function StoryFrame({
         headerActions={headerActions}
         overlay={overlay?.({ iframe: ready ? iframeElement : null, status })}
       >
-        {mounted && (
+        {layers.map((layer) => (
           <iframe
-            key={key}
-            ref={setIframeElement}
-            src={src}
+            key={layer.key}
+            ref={layer.stale ? null : setIframeElement}
+            src={layer.src}
             title={titles.full}
-            data-story-frame-iframe=""
-            tabIndex={live && ready && !inspecting ? undefined : -1}
+            data-story-frame-iframe={layer.stale ? undefined : ''}
+            data-story-frame-retained={layer.stale ? '' : undefined}
+            aria-hidden={layer.stale || !ready ? true : undefined}
+            tabIndex={!layer.stale && ready && live && !inspecting ? undefined : -1}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              width: layer.width,
+              height: layer.height,
+              ...(layer.stale
+                ? { filter: 'saturate(0.35)', pointerEvents: 'none' }
+                : ready
+                  ? {}
+                  : { visibility: 'hidden', pointerEvents: 'none' }),
+            }}
           />
-        )}
+        ))}
       </StoryFrameView>
     </div>
   );
