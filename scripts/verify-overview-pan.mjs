@@ -1,7 +1,8 @@
-/* global createImageBitmap, OffscreenCanvas, Blob, atob, console, window, top, sessionStorage, URL, fetch, navigator, performance, DOMMatrix, location, devicePixelRatio, requestAnimationFrame, cancelAnimationFrame */
+/* global createImageBitmap, OffscreenCanvas, Blob, atob, console, window, top, sessionStorage, URL, navigator, performance, DOMMatrix, location, devicePixelRatio, requestAnimationFrame, cancelAnimationFrame */
 // Opt-in acceptance check against a disposable 19-frame, single-row collection.
 // CHROME=<Chromium executable> node scripts/verify-overview-pan.mjs <loopback port> <collection id>
-// Requires a matching light, 2x overview provider with native 26% levels, including a 768px frame.
+// Requires a matching 2x provider including a native 768px frame.
+// PAN_VERIFY_SCHEME=dark and PAN_VERIFY_ZOOM=0.523 select the regional case.
 // PAN_VERIFY_BURST=1 primes every body before a fast uninterrupted reversal.
 // Set PAN_VERIFY_HEADED=1 when the approved browser identity requires it.
 // Observations are browser rAF samples, not physical input or display latency.
@@ -13,7 +14,9 @@ import { chromium } from 'playwright-core';
 const [, , port, id] = process.argv;
 assert.ok(/^\d+$/.test(port) && +port >= 1024 && +port <= 65535 && id && /^[\w-]+$/.test(id));
 const origin = 'http://127.0.0.1:' + port;
-const zoom = 0.26;
+const zoom = Number(process.env.PAN_VERIFY_ZOOM ?? 0.26);
+const scheme = process.env.PAN_VERIFY_SCHEME ?? 'light';
+assert.ok([0.26, 0.523].includes(zoom) && ['light', 'dark'].includes(scheme));
 const burst = process.env.PAN_VERIFY_BURST === '1';
 const browser = await chromium.launch({
   executablePath: process.env.CHROME,
@@ -24,7 +27,7 @@ try {
   const page = await browser.newPage({
     viewport: burst ? { width: 1680, height: 1030 } : { width: 2100, height: 1280 },
     deviceScaleFactor: 2,
-    colorScheme: 'light',
+    colorScheme: scheme,
     reducedMotion: 'no-preference',
     serviceWorkers: 'block',
   });
@@ -50,23 +53,12 @@ try {
     (r) => r.url() === origin + '/__colab_fit' && r.request().headers()['x-colab-fit'] === 'manifest',
   );
   await page.goto(origin + '/?path=/story/colab-collection-' + id + '--collection', { waitUntil: 'domcontentloaded' });
-  await manifest;
-  const index = await page.evaluate(
-    async () =>
-      await (
-        await fetch('/__colab_fit', {
-          method: 'POST',
-          headers: { 'x-colab-fit': 'manifest' },
-          credentials: 'omit',
-          mode: 'same-origin',
-          redirect: 'error',
-        })
-      ).json(),
-  );
+  // Verify the actual profile selected by the preview.
+  const index = await (await manifest).json();
   assert.ok(
     index.dpr === 2 &&
       !index.motion &&
-      index.scheme === 'light' &&
+      index.scheme === scheme &&
       index.agent === (await page.evaluate(() => navigator.userAgent)),
   );
   const canvas = page
@@ -146,7 +138,7 @@ try {
             (row) =>
               new URL(row.path, location.origin).searchParams.get('id') === tile.dataset.colabItemStory &&
               row.width === body.clientWidth &&
-              (row.levels.some((l) => l.zoom >= zoom) || row.band?.zoom >= zoom),
+              (row.levels.some((l) => l.zoom >= zoom) || row.band?.zoom >= zoom || row.topDetail?.zoom >= zoom),
           );
           if (eligible) s.signed = true;
           const image = body.querySelector('img[data-colab-photo],img[data-colab-retiring-photo]');
@@ -176,12 +168,13 @@ try {
             reason ??= 'unknown signed frame';
             return;
           }
-          if (!row.levels.some((l) => l.zoom >= zoom) && !(row.band?.zoom >= zoom)) return;
+          const band = row.band?.zoom >= zoom ? row.band : row.topDetail?.zoom >= zoom ? row.topDetail : undefined;
+          if (!row.levels.some((l) => l.zoom >= zoom) && !band) return;
           const need = Math.ceil(body.clientWidth * scale * devicePixelRatio - 0.01);
           s.firstPhotoMs ??= now;
           s.need = need;
           const native = photo >= need && photo >= image.getBoundingClientRect().width * devicePixelRatio - 0.01;
-          if (row.band) {
+          if (band) {
             const images = [...body.querySelectorAll('img[data-colab-native-strip]')];
             if (images.length > (s.maxStrips ?? 0)) {
               s.maxStrips = images.length;
@@ -201,8 +194,8 @@ try {
               };
             }
           }
-          const strips = row.band && stripCoverage(body, row.band, clip, need);
-          if (strips) s.stripPixels = row.band.cols;
+          const strips = band && stripCoverage(body, band, clip, need);
+          if (strips) s.stripPixels = band.cols;
           if (native || strips) {
             s.sharp = true;
             s.firstSharpMs ??= now;
@@ -276,7 +269,7 @@ try {
   const initialAssets = assets.slice();
   const served = (uris) =>
     index.rows
-      .flatMap((row) => [...row.levels, ...(row.band?.strips ?? [])])
+      .flatMap((row) => [...row.levels, ...(row.band?.strips ?? []), ...(row.topDetail?.strips ?? [])])
       .filter((level) => uris.includes(level.key))
       .map((l) => [l.cols, l.rows]);
   assert.ok(initial.left >= 0 && initial.left < 100 && initial.right > 0);
@@ -381,8 +374,8 @@ try {
     'Some frames never crossed the viewport',
   );
   assert.ok(
-    stats.some((s) => s.need === 400 && s.sharp),
-    'Missing the native 200 CSS px at 2x control',
+    stats.some((s) => s.need === Math.ceil(768 * zoom * 2) && s.sharp),
+    'Missing native 2x detail on the 768px frame',
   );
   assert.ok(
     !stats.some((s) => s.warmSoft || (s.signed && !s.sharp)),

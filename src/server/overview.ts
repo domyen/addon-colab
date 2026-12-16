@@ -21,6 +21,8 @@ export type OverviewFrame = {
   levels: Projection[];
   /** Optional native projection served only as bounded, overlapping strips. */
   band?: Projection;
+  /** A separately approved native crop starting at the top of a tall page. */
+  topDetail?: Projection & { rows: number };
 };
 export interface OverviewProvider {
   agent: string;
@@ -30,6 +32,10 @@ export interface OverviewProvider {
   frames: OverviewFrame[];
   /** Explicit 96 MiB decoded budget for this trusted, development-only local profile. */
   largeDecodedCache?: true;
+  /** Explicit opt-in to 160 MiB for bounded top-of-page captures. */
+  regionalDetail?: true;
+  /** Independently approved captures for the opposite OS color preference. */
+  alternateScheme?: OverviewProvider;
   capture(input: Capture): Promise<Uint8Array | undefined>;
   captureStrip?(input: Capture & { strip: BandStrip }): Promise<Uint8Array | undefined>;
 }
@@ -80,6 +86,24 @@ export function projection(width: number, height: number, dpr: number, { zoom, d
   return { cols, rows, zoom, dx, dy, bucket: cols };
 }
 
+// This is one actual raster, not a full-page capture with relaxed limits.
+// The rest of the document still requires a full level or the real story.
+function topProjection(width: number, height: number, dpr: number, crop: NonNullable<OverviewFrame['topDetail']>) {
+  const { zoom, dx, dy, rows } = crop;
+  const cols = Math.ceil(width * dpr * zoom + dx);
+  if (
+    !(dpr > 0 && dpr <= 4 && zoom > 0 && zoom <= 1 && dx >= 0 && dx < 1 && dy >= 0 && dy < 1) ||
+    !positive(cols) ||
+    cols > 1280 ||
+    (crop.bucket !== undefined && crop.bucket !== cols) ||
+    !positive(rows) ||
+    rows > 2560 ||
+    rows >= Math.ceil(height * dpr * zoom + dy)
+  )
+    return;
+  return { zoom, dx, dy, cols, rows, bucket: cols };
+}
+
 const budget = 8 * 1024 * 1024;
 const stripHeight = 512;
 const stripGuard = 2;
@@ -102,7 +126,8 @@ export function createOverview(
   if (!agent || !frames.length || frames.length > 128) throw Error('Invalid overview configuration');
   const sig = hash([root, origin, agent, dpr, motion, scheme, randomUUID()]);
   let stripCount = 0;
-  const entries = frames.map(({ storyId, width, height, globals, viewport, levels, band, dependencies, revision }) => {
+  const entries = frames.map((frame) => {
+    const { storyId, width, height, globals, viewport, levels, band, topDetail, dependencies, revision } = frame;
     if (
       !revision ||
       !dependencies.length ||
@@ -147,7 +172,31 @@ export function createOverview(
         ...rect,
         key: hash([sig, path, width, height, revision, bandSize, rect]) + '.png',
       }));
-    stripCount += strips?.length ?? 0;
+    const top = topDetail && topProjection(width, height, dpr, topDetail);
+    if (
+      topDetail &&
+      (!top ||
+        !provider.captureStrip ||
+        !provider.largeDecodedCache ||
+        !provider.regionalDetail ||
+        !projections.length ||
+        top.zoom <= (bandSize ?? projections[0]!).zoom)
+    )
+      throw Error('Invalid top detail');
+    const crop = top && {
+      ...top,
+      strips: [
+        {
+          y: 0,
+          cropY: 0,
+          height: top.rows,
+          cols: top.cols,
+          rows: top.rows,
+          key: hash([sig, path, width, height, revision, 'top', top]) + '.png',
+        },
+      ],
+    };
+    stripCount += (strips?.length ?? 0) + (crop ? 1 : 0);
     if (stripCount > maxStrips) throw Error('Too many native overview strips');
     return {
       files,
@@ -157,6 +206,7 @@ export function createOverview(
         height,
         levels: projections,
         footprint,
+        ...(crop ? { topDetail: crop } : {}),
         ...(bandSize && strips ? { band: { ...bandSize, strips } } : {}),
       },
     };
@@ -170,8 +220,10 @@ export function createOverview(
     for (const { row } of entries) {
       const level = row.levels.find((l) => l.key === key);
       if (level) return { row, level, strip: undefined };
-      const strip = row.band?.strips.find((s) => s.key === key);
-      if (strip && row.band) return { row, level: row.band, strip };
+      for (const band of [row.band, row.topDetail]) {
+        const strip = band?.strips.find((s) => s.key === key);
+        if (strip && band) return { row, level: band, strip };
+      }
     }
   }
   function invalidate(file?: string) {
@@ -185,7 +237,7 @@ export function createOverview(
         retired[row.footprint] = '';
         row.footprint = undefined;
       }
-      for (const l of [...row.levels, ...(row.band?.strips ?? [])]) {
+      for (const l of [...row.levels, ...(row.band?.strips ?? []), ...(row.topDetail?.strips ?? [])]) {
         const old = l.key;
         bytes -= cache.get(old)?.length ?? 0;
         cache.delete(old);
@@ -278,6 +330,7 @@ export function createOverview(
           dpr,
           scheme,
           ...(provider.largeDecodedCache === true ? { largeDecodedCache: true } : {}),
+          ...(provider.regionalDetail === true && entries.some((e) => e.row.topDetail) ? { regionalDetail: true } : {}),
           rows: entries.map((e) => e.row).filter((row) => row.levels.length || row.footprint),
         }),
       ),
@@ -298,7 +351,22 @@ export function registerOverview(
   if (!enabled(o) || !app.server || !o.overview) return;
   const host = '127.0.0.1:' + o.port,
     origin = 'http://' + host;
-  const service = createOverview(o.overview, origin, realpathSync(process.cwd()), changed);
+  const primary = o.overview,
+    other = primary.alternateScheme;
+  if (
+    other &&
+    (other.scheme === primary.scheme ||
+      other.agent !== primary.agent ||
+      other.dpr !== primary.dpr ||
+      other.motion !== primary.motion ||
+      other.alternateScheme ||
+      typeof other.capture !== 'function')
+  )
+    throw Error('Invalid alternate color profile');
+  const root = realpathSync(process.cwd());
+  const service = createOverview(primary, origin, root, changed);
+  const alternate = other && createOverview(other, origin, root, changed);
+  if (alternate) app.server.once('close', alternate.close);
   app.server.once('close', service.close);
   let waiting = 0;
   app.all(route, async (req, res) => {
@@ -325,11 +393,12 @@ export function registerOverview(
     }
     waiting++;
     try {
+      const selected = alternate && r['x-colab-scheme'] === other?.scheme ? alternate : service;
       const manifest = key === 'manifest';
       const body = manifest
-        ? service.manifest()
-        : r['x-colab-revision'] === service.sig
-          ? await service.read(key)
+        ? selected.manifest()
+        : r['x-colab-revision'] === selected.sig
+          ? await selected.read(key)
           : undefined;
       if (!body) {
         res.statusCode = 404;
@@ -342,5 +411,15 @@ export function registerOverview(
       waiting--;
     }
   });
-  return service;
+  return {
+    ...service,
+    invalidate(file?: string) {
+      service.invalidate(file);
+      alternate?.invalidate(file);
+    },
+    close() {
+      service.close();
+      alternate?.close();
+    },
+  };
 }

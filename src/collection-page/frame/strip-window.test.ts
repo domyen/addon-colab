@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { stripWindow } from './strip-window';
+import { coversTop, stripWindow } from './strip-window';
 
 const strips = Array.from({ length: 8 }, (_, i) => ({
   key: String(i),
@@ -19,4 +19,17 @@ it('leases only visible core rects and one directional lead and trailing strip',
   expect(rev.lead?.key).toBe('0');
   expect(rev.trail?.key).toBe('4');
   expect(stripWindow(strips, 0, 3000, 1).nearby).toEqual([]);
+});
+
+it('requires physical coverage of the entire visible stage at the restored zoom and phase', () => {
+  const crop = { zoom: 0.525, rows: 2560, dy: 0 };
+  const viewport = { top: 0, bottom: 1000 };
+  const stage = { top: -280, bottom: 5000 };
+  expect(coversTop(crop, 0.525, 2, stage, viewport)).toBe(true);
+  expect(coversTop({ ...crop, dy: 0.2 }, 0.525, 2, stage, viewport)).toBe(false);
+  expect(coversTop(crop, 0.523, 2, { ...stage, top: -200 }, viewport)).toBe(true);
+  expect(coversTop(crop, 0.523, 2, stage, viewport)).toBe(false);
+  expect(coversTop(crop, 0.53, 2, stage, viewport)).toBe(false);
+  expect(coversTop(crop, 0.523, 2, { ...stage, top: 1100 }, viewport)).toBe(false);
+  expect(coversTop(crop, 0.523, 2, { ...stage, top: -1200 }, viewport)).toBe(false);
 });

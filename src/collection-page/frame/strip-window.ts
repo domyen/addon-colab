@@ -25,3 +25,18 @@ export function stripWindow<T extends NativeStrip>(
   // reason to issue work. The visible band always outranks preloading.
   return { visible, nearby: [lead, trail].filter((s): s is T => !!s), lead, trail };
 }
+
+/** Accept native top coverage only when it spans the entire visible stage.
+ * The parent image's dimensions cannot prove that the crop has enough rows. */
+export function coversTop(
+  crop: { zoom: number; rows: number; dy: number },
+  zoom: number,
+  dpr: number,
+  stage: Pick<DOMRect, 'top' | 'bottom'>,
+  viewport: Pick<DOMRect, 'top' | 'bottom'>,
+) {
+  if (!(zoom > 0 && dpr > 0 && zoom <= crop.zoom + 0.000001)) return false;
+  const bottom = Math.min(stage.bottom, viewport.bottom);
+  if (bottom <= Math.max(stage.top, viewport.top)) return false;
+  return (bottom - stage.top) * ((crop.zoom * dpr) / zoom) + crop.dy <= crop.rows;
+}

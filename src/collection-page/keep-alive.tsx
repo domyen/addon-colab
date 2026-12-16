@@ -443,6 +443,14 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
           if (ids.size >= 5 && (ids.size >= 12 || area > 480_000)) break;
           ids.add(id);
         }
+        // The separate paused-return count and area caps still apply.
+        // A new inspection or draft must not displace those image-less
+        // stories just because they aren't in the last visible slice.
+        for (const frame of ready) {
+          if (!frame.closest('[data-colab-paused-return]')) continue;
+          const id = frame.closest<HTMLElement>('[data-colab-item]')?.dataset.colabItem;
+          if (id) ids.add(id);
+        }
         other.retained = ids;
         // Trimming while the outgoing page is our visual cover would
         // erase most of the grid just before the new page appears.

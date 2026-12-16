@@ -1,6 +1,6 @@
 import { PassiveWork } from './activity';
 import { matchingFootprint, matchingRender } from './signature';
-import { stripWindow, type NativeStrip } from './strip-window';
+import { coversTop, stripWindow, type NativeStrip } from './strip-window';
 import { sharperDecodedTier } from './photo-density';
 import { AssetCache, DecodedImages } from './asset-cache';
 import React, { useState, useLayoutEffect, type RefObject } from 'react';
@@ -8,7 +8,15 @@ import { flushSync } from 'react-dom';
 import { CANVAS_MOVED_EVENT } from '../comments/frame-geometry';
 type Level = { key: string; bucket: number; cols: number; rows: number; zoom: number; dx: number; dy: number };
 type NativeBand = Omit<Level, 'key'> & { strips: NativeStrip[] };
-type Row = { footprint?: string; path: string; width: number; height: number; levels: Level[]; band?: NativeBand };
+type Row = {
+  footprint?: string;
+  path: string;
+  width: number;
+  height: number;
+  levels: Level[];
+  band?: NativeBand;
+  topDetail?: NativeBand;
+};
 type Atlas = {
   sig: string;
   scheme: string;
@@ -16,6 +24,7 @@ type Atlas = {
   motion: boolean;
   dpr: number;
   largeDecodedCache?: true;
+  regionalDetail?: true;
   rows: Row[];
 };
 const path = '/__colab_fit';
@@ -25,7 +34,12 @@ let index: Atlas | undefined;
 let pending: Promise<void> | undefined;
 let disabled = false;
 const revisions = new Set<(style?: boolean) => void>();
-const headers = (key: string) => ({ 'x-colab-fit': key, 'x-colab-revision': index?.sig ?? '' });
+const colorScheme = () => (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light');
+const headers = (key: string) => ({
+  'x-colab-fit': key,
+  'x-colab-revision': index?.sig ?? '',
+  'x-colab-scheme': colorScheme(),
+});
 function enabled() {
   return (
     typeof document !== 'undefined' &&
@@ -40,7 +54,7 @@ function unchanged() {
     index &&
     index.dpr === devicePixelRatio &&
     index.agent === navigator.userAgent &&
-    index.scheme === (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light') &&
+    index.scheme === colorScheme() &&
     index.motion === matchMedia('(prefers-reduced-motion: reduce)').matches
   );
 }
@@ -57,15 +71,17 @@ export function expire(keys: unknown, reason?: unknown) {
   if (!index || !keys || typeof keys !== 'object') return invalidate();
   index.rows = index.rows.filter((row) => !row.footprint || !Object.hasOwn(keys, row.footprint));
   for (const row of index.rows) {
-    if (row.band && row.band.strips.some((strip) => Object.hasOwn(keys, strip.key))) {
-      const strips = row.band.strips.map((strip) => {
+    for (const name of ['band', 'topDetail'] as const) {
+      const band = row[name];
+      if (!band?.strips.some((strip) => Object.hasOwn(keys, strip.key))) continue;
+      const strips = band.strips.map((strip) => {
         const next = (keys as Record<string, unknown>)[strip.key];
         if (typeof next !== 'string' || !/^[a-f0-9]{64}\.png$/.test(next)) return strip;
         cache.remove(strip.key);
         decoded.remove(strip.key);
         return { ...strip, key: next };
       });
-      row.band = { ...row.band, strips };
+      row[name] = { ...band, strips };
     }
     row.levels = row.levels.map((l) => {
       const next = (keys as Record<string, unknown>)[l.key];
@@ -96,7 +112,8 @@ function loadIndex() {
       const data: Atlas = await r.json();
       if (!disabled && data.rows.length > 0 && data.rows.length <= 128) index = data;
       if (!unchanged()) invalidate();
-      else if (data.largeDecodedCache === true) decoded.setLimit(96 * 1024 * 1024);
+      else if (data.largeDecodedCache === true)
+        decoded.setLimit((data.regionalDetail === true ? 160 : 96) * 1024 * 1024);
     })
     .catch(invalidate));
 }
@@ -255,7 +272,7 @@ type View = {
   photo?: Photo;
   zoomTarget?: boolean;
   needsStory?: boolean;
-  band?: boolean;
+  band?: 'band' | 'topDetail';
 };
 // Read no layout on wheel. The next settled visibility pass already has
 // the frame's projected bounds, including canvas pan and page offsets.
@@ -464,13 +481,13 @@ export function usePhoto(
     const lifetime = new AbortController();
     let photo: Photo | undefined, loading: AbortController | undefined, key: string | undefined;
     let superseded = false;
-    let wantBand = false;
+    let wantBand: View['band'];
     let needsStory = false;
     let zoomTarget = false;
     let badBand = false;
     bandFailure.current = () => {
       badBand = true;
-      set((v) => ({ ...v, band: false, ...real }));
+      set((v) => ({ ...v, band: undefined, ...real }));
     };
     const present = (wake: boolean) =>
       set((v) =>
@@ -478,7 +495,7 @@ export function usePhoto(
         !!v.zoomTarget === zoomTarget &&
         v.wake === (wake || needsStory) &&
         v.photo === photo &&
-        !!v.band === wantBand
+        v.band === wantBand
           ? v
           : { wake: wake || needsStory, needsStory, zoomTarget, photo, band: wantBand },
       );
@@ -565,7 +582,7 @@ export function usePhoto(
         if (root.closest('[data-colab-handoff]')) return;
         // After the handoff, release large textures but keep needsStory.
         // A thumbnail must never displace a retained paused document.
-        wantBand = false;
+        wantBand = undefined;
         if (photo && photo.cacheKey === photo.level.key) {
           const small = compact();
           if (small) {
@@ -588,7 +605,9 @@ export function usePhoto(
           item?.nextElementSibling?.hasAttribute('data-selected')
         );
       const wake = intent.current || neighbor;
-      if (!inView && !intent.current) {
+      // Reattach decoded siblings before a returning canvas can accept
+      // another pan. This pass cannot request a missing image.
+      if (!inView && !intent.current && !(hitsOnly && root.closest('[data-colab-incoming]'))) {
         stop();
         if (hitsOnly && !photo && reuse()) present(false);
         if (photo) idleProjections.add(releaseIdle);
@@ -601,7 +620,13 @@ export function usePhoto(
       const ordinary = available[available.length - 1];
       // A band is a detail layer, never a new substitute for the whole-level
       // capture path. Keep an approved lower picture while it fills in.
-      wantBand = !ordinary && !!row.band && row.band.zoom >= z - 0.00025 && !badBand;
+      wantBand = !ordinary && row.band && row.band.zoom >= z - 0.00025 && !badBand ? 'band' : undefined;
+      if (!ordinary && !wantBand && row.topDetail && !badBand) {
+        // The crop starts at the story, below its title. A vertical pan,
+        // larger viewport or closer zoom can expose unapproved rows.
+        const stage = el.querySelector('[data-status] > :first-child')?.getBoundingClientRect();
+        if (stage && coversTop(row.topDetail, z, devicePixelRatio, stage, v)) wantBand = 'topDetail';
+      }
       needsStory = !ordinary && !wantBand;
       const point = needsStory && zoomPoints.get(root);
       zoomTarget =
@@ -615,8 +640,16 @@ export function usePhoto(
       // Beyond the last signed tier the real document still owns detail.
       // Give it the strongest approved cover while it boots, never treating
       // that cover as sufficient resolution or delaying the document.
-      if (needsStory && index?.largeDecodedCache && row.band && !badBand) wantBand = true;
-      const choice = ordinary ?? (wantBand || index?.largeDecodedCache ? row.levels[0] : undefined);
+      if (needsStory && index?.largeDecodedCache && row.band && !badBand) wantBand = 'band';
+      // Keep a full-length fallback underneath the regional crop. A small
+      // base leaves room for the detail across the entire row.
+      const choice =
+        ordinary ??
+        (wantBand === 'topDetail'
+          ? row.levels.at(-1)
+          : wantBand || index?.largeDecodedCache
+            ? row.levels[0]
+            : undefined);
       const exact = choice && Math.abs(z - choice.zoom) < 0.00025;
       const level =
         choice &&
@@ -745,8 +778,8 @@ export function usePhoto(
         previous: unchanged() && view.previous?.photo.row === row ? view.previous : undefined,
         photo:
           unchanged() && view.photo?.row === row && row.levels.includes(view.photo.level)
-            ? view.band && row.band
-              ? { ...view.photo, band: row.band, bandFailure: bandFailure.current }
+            ? view.band && row[view.band]
+              ? { ...view.photo, band: row[view.band], bandFailure: bandFailure.current }
               : view.photo
             : undefined,
       }
@@ -757,10 +790,12 @@ function SharpBand({
   image,
   band,
   onFailure,
+  onPaintable,
 }: {
   image: RefObject<HTMLImageElement | null>;
   band: NativeBand;
   onFailure?: () => void;
+  onPaintable: (band: NativeBand) => void;
 }) {
   const [painted, setPainted] = useState<SharpStrip[]>([]);
   useLayoutEffect(() => {
@@ -784,7 +819,12 @@ function SharpBand({
       // An offscreen paused document can retire after its signed strips
       // have already painted. Reattach those hits immediately on remount.
       const outside = stageRect.right <= viewport.left || stageRect.left >= viewport.right;
-      if (!unchanged() || !z || (outside && !hitsOnly)) return;
+      if (!unchanged() || !z) return;
+      if (outside && !hitsOnly) {
+        pending?.abort.abort();
+        pending = undefined;
+        return;
+      }
       const top = (viewport.top - stageRect.top) * (factor / z) + band.dy;
       const bottom = (viewport.bottom - stageRect.top) * (factor / z) + band.dy;
       if (Math.abs(top - lastTop) > 1) direction = top >= lastTop ? 1 : -1;
@@ -883,6 +923,7 @@ function SharpBand({
       key={strip.key}
       src={url}
       data-colab-native-strip={strip.y}
+      onLoad={() => onPaintable(band)}
       alt=""
       aria-hidden
       draggable={false}
@@ -902,6 +943,12 @@ export function PhotoLayer({ photo, previous }: { photo: Photo; previous?: boole
   const { level: l, url } = photo;
   const image = React.useRef<HTMLImageElement>(null);
   const factor = l.zoom * devicePixelRatio;
+  const [paintable, setPaintable] = useState<NativeBand>();
+  const { band, topDetail } = photo.row;
+  // Keep each layer in its own projection. When zooming into a warmed
+  // page the old strips stay at their original scale until the new crop
+  // has loaded in the DOM. A revised band cannot inherit this permission.
+  const promoting = !!topDetail && photo.band === topDetail && paintable === band;
   return (
     <>
       <img
@@ -923,7 +970,24 @@ export function PhotoLayer({ photo, previous }: { photo: Photo; previous?: boole
           height: l.rows / factor,
         }}
       />
-      {!previous && photo.band && <SharpBand image={image} band={photo.band} onFailure={photo.bandFailure} />}
+      {!previous && band && (photo.band === band || promoting) && (
+        <SharpBand
+          key={band.strips[0]?.key}
+          image={image}
+          band={band}
+          onFailure={promoting ? undefined : photo.bandFailure}
+          onPaintable={setPaintable}
+        />
+      )}
+      {!previous && topDetail && photo.band === topDetail && (
+        <SharpBand
+          key={topDetail.strips[0]?.key}
+          image={image}
+          band={topDetail}
+          onFailure={photo.bandFailure}
+          onPaintable={setPaintable}
+        />
+      )}
     </>
   );
 }

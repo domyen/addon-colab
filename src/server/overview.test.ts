@@ -269,3 +269,94 @@ it('rejects unsafe bands and keeps total strip metadata bounded', () => {
     /Too many/,
   );
 });
+
+it('isolates alternate appearance keys, bytes and invalidation on the same loopback route', async () => {
+  vi.stubEnv('COLAB_OVERVIEW', '1');
+  const server = createServer();
+  let handle!: Parameters<DevServerApp['all']>[1];
+  const app = {
+    server,
+    all: (_: string, fn: typeof handle) => {
+      handle = fn;
+    },
+  };
+  const light = vi.fn(async () => header()),
+    dark = vi.fn(async () => header());
+  const primary = profile(light);
+  expect(() =>
+    registerOverview(app, { ...settings, overview: { ...primary, alternateScheme: primary } }, vi.fn()),
+  ).toThrow(/alternate/);
+  const alternateScheme = { ...profile(dark), scheme: 'dark' as const };
+  const service = registerOverview(app, { ...settings, overview: { ...primary, alternateScheme } }, vi.fn())!;
+  const ask = async (scheme: string, key = 'manifest', sig = '') => {
+    const res = { statusCode: 200, setHeader: vi.fn(), end: vi.fn() };
+    await handle(
+      {
+        method: 'POST',
+        url: '/__colab_fit',
+        headers: {
+          host: '127.0.0.1:6006',
+          origin,
+          'sec-fetch-site': 'same-origin',
+          'sec-fetch-dest': 'empty',
+          'x-colab-fit': key,
+          'x-colab-revision': sig,
+          'x-colab-scheme': scheme,
+        },
+      } as never,
+      res as never,
+    );
+    return res.statusCode === 200 ? (res.end.mock.calls[0]![0] as Buffer) : undefined;
+  };
+  const other = JSON.parse((await ask('dark'))!.toString());
+  const key = other.rows[0].levels[0].key;
+  expect(other.scheme).toBe('dark');
+  expect(other.sig).not.toBe(service.sig);
+  expect(await ask('light', key, other.sig)).toBeUndefined();
+  expect(await ask('dark', key, service.sig)).toBeUndefined();
+  expect(await ask('dark', key, other.sig)).toEqual(header());
+  expect(dark).toHaveBeenCalledTimes(1);
+  expect(light).not.toHaveBeenCalled();
+  service.invalidate('src/preset.ts');
+  expect(await ask('dark', key, other.sig)).toBeUndefined();
+  server.emit('close');
+});
+
+it('signs a bounded upper crop independently of ordinary projections and retires its old revision', async () => {
+  const captureStrip = vi.fn(async () => header(1260, 2560));
+  const topDetail = { zoom: 0.525, dx: 0, dy: 0, rows: 2560 };
+  const spec = { ...frame, width: 1200, height: 9681, topDetail };
+  const provider: OverviewProvider = {
+    ...profile(async () => undefined),
+    frames: [spec],
+    largeDecodedCache: true,
+    regionalDetail: true,
+    captureStrip,
+  };
+  const service = createOverview(provider, origin, root, vi.fn());
+  const read = () => JSON.parse(service.manifest().toString()).rows[0].topDetail;
+  const crop = read();
+  expect(crop.strips).toEqual([expect.objectContaining({ y: 0, cropY: 0, cols: 1260, rows: 2560, height: 2560 })]);
+  const key = crop.strips[0].key;
+  expect(await service.read(key)).toEqual(header(1260, 2560));
+  expect(captureStrip).toHaveBeenCalledTimes(1);
+  service.invalidate('src/preset.ts');
+  expect(await service.read(key)).toBeUndefined();
+  expect(read().strips[0].key).not.toBe(key);
+  captureStrip.mockResolvedValueOnce(header(1260, 2561));
+  expect(await service.read(read().strips[0].key)).toBeUndefined();
+  for (const changes of [
+    { width: 1300 },
+    { height: 2200 },
+    { levels: [] },
+    { topDetail: { ...topDetail, zoom: 0.2 } },
+    { topDetail: { ...topDetail, rows: 2561 } },
+    { topDetail: { ...topDetail, bucket: 1259 } },
+  ]) {
+    expect(() => createOverview({ ...provider, frames: [{ ...spec, ...changes }] }, origin, root, vi.fn())).toThrow(
+      /Invalid/,
+    );
+  }
+  expect(() => createOverview({ ...provider, regionalDetail: undefined }, origin, root, vi.fn())).toThrow(/Invalid/);
+  service.close();
+});

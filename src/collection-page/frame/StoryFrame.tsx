@@ -583,6 +583,7 @@ export function StoryFrame({
   return (
     <div
       ref={rootRef}
+      data-colab-paused-return={canRemember && recent ? '' : undefined}
       data-colab-in-view={visible ? '' : undefined}
       data-colab-placeholder={placeholder ? '' : undefined}
       data-colab-paint={prior || retiring ? 'updating' : ready || overview ? 'ready' : failed ? 'error' : 'pending'}
