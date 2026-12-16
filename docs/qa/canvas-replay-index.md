@@ -82,6 +82,12 @@ The stage observations refer to the isolated **c2ff2cd** stage reviewed here. Th
 
 ## Checks that need separate verdicts
 
+### PIN-03 Inline replies
+
+Run `pnpm check:browser collection-reply-retention` in a disposable checkout. Type a multiline reply, close Comments and visit five other collections through the manager. Verify the first page left the DOM. Return and compare both the inline and pin fields, a second thread and the same thread ID in another collection. Clearing text discards that buffer. Navigation alone never writes a reply.
+
+Hold a send through eviction. The buffer stays read-only until confirmed or failed. Fail it and return again to verify editable text and visible feedback. Repeat with success while away, a dropped acknowledgement after a write and an echo arriving after timeout and a newer edit. Compare saved IDs as well as text. Identical intentional messages have different IDs. An unchanged retry reuses its ID. Reject a duplicate, a false success, stolen focus or loss of the newer edit.
+
 ### PIX-04 Frame scrollbars
 
 1. Run `pnpm check:browser collection-frame-scrollbars` on every candidate and jank check. Confirm that a fixed frame reserves a native scrollbar. Default headless settings can hide the defect. The fixture checks 1200 px at 78.5% and DPR 2, 768 px at 100% and DPR 1, and 375 px at 112.5% and DPR 2. Repeat on an overlay-scrollbar profile.

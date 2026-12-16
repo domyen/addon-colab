@@ -134,7 +134,7 @@ import { type Reflow, reflowStep } from '../canvas/reflow';
 import { PageNotice, type PageNoticeContent } from './PageNotice';
 import { type FrameCommentActions, FrameComments, ThreadCount } from '../comments/FrameComments';
 import { ThreadSidebar } from '../comments/ThreadSidebar';
-import type { ReplyDrafts } from '../comments/ThreadRow';
+import { replyDraftsFor } from '../comments/reply-drafts';
 import { openThreadOrder, stepThread } from '../comments/thread-list';
 import { type Draft, isTyping, useCommentModeKeys, useThreads } from '../comments/use-threads';
 import { isCollectionParked, onCollectionShown, useParked } from '../parked';
@@ -1714,7 +1714,10 @@ function LoadedPage({
   );
 
   const [threadPin, setThreadPin] = useState<HTMLButtonElement | null>(null);
-  const replyDrafts = useMemo<ReplyDrafts>(() => new Map(), [collection.id]);
+  const replyDrafts = useMemo(
+    () => replyDraftsFor(collection.id, collection.createdAt),
+    [collection.id, collection.createdAt],
+  );
   const threadNavigation = useRef<((step: 1 | -1) => void) | null>(null);
   const commentActions = useRef<FrameCommentActions | null>(null);
   commentActions.current = {

@@ -3,6 +3,7 @@ import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpIcon, CheckIcon, CrossIcon, SparkleIcon } from '@storybook/icons';
 import { styled } from 'storybook/theming/emotion';
 import type { Author, Thread } from '../../collection-file';
+import { newReplyId, type ReplyDrafts } from './reply-drafts';
 import { NonModalPopover } from './NonModalPopover';
 import { describeTarget, timeAgo } from './comment-pins';
 import { repliesLabel, spokenExcerpt, waitingBadge } from './thread-list';
@@ -341,12 +342,14 @@ function PinMessages({ thread }: { thread: Thread }) {
 interface ReplyProps {
   text: string;
   busy: boolean;
+  error?: string;
   onChange: (text: string) => void;
   onSend: () => void;
 }
-function Reply({ text, busy, onChange, onSend, popup = false }: ReplyProps & { popup?: boolean }) {
+function Reply({ text, busy, error, onChange, onSend, popup = false }: ReplyProps & { popup?: boolean }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const hint = lengthHint(text);
+  const message = error ? 'Reply not confirmed. Try again.' : hint?.message;
   const hintId = useId();
   useLayoutEffect(() => {
     const el = field.current;
@@ -375,7 +378,7 @@ function Reply({ text, busy, onChange, onSend, popup = false }: ReplyProps & { p
           value={text}
           placeholder="Reply"
           aria-label="Reply"
-          aria-describedby={hint ? hintId : undefined}
+          aria-describedby={message ? hintId : undefined}
           aria-invalid={hint?.over}
           data-colab-composer={name}
           onChange={(e) => onChange(e.target.value)}
@@ -388,9 +391,15 @@ function Reply({ text, busy, onChange, onSend, popup = false }: ReplyProps & { p
             }
           }}
         />
-        {hint && (
-          <small id={hintId} data-colab-length={name} data-over={hint.over ? '' : undefined} aria-live="polite">
-            {hint.message}
+        {message && (
+          <small
+            id={hintId}
+            data-colab-length={name}
+            title={error}
+            data-over={hint?.over || error ? '' : undefined}
+            aria-live="polite"
+          >
+            {message}
           </small>
         )}
         <Action
@@ -412,11 +421,18 @@ function Reply({ text, busy, onChange, onSend, popup = false }: ReplyProps & { p
 }
 
 // One transient buffer per thread, shared by both composers. Only its own row rerenders on input.
-// A pending send survives changing filters or hiding and reopening the sidebar.
-export type ReplyDrafts = Map<string, { text: string; pending?: Promise<void> }>;
-function useReply(id: string, drafts: ReplyDrafts, onReply: RowProps['onReply']): ReplyProps {
+function useReply(thread: Thread, drafts: ReplyDrafts, onReply: RowProps['onReply']): ReplyProps {
   const [, refresh] = React.useReducer((n) => n + 1, 0);
-  const draft = drafts.get(id);
+  const saved = drafts.get(thread);
+  // An echo can precede the response, arrive after a timeout, or be in the first
+  // snapshot on return. Identical text alone never identifies a submitted reply.
+  const confirmed =
+    saved?.replyId &&
+    thread.replies.some((r) => r.id === saved.replyId && r.author === 'user' && r.body === saved.text.trim());
+  const draft = confirmed ? undefined : saved;
+  useLayoutEffect(() => {
+    if (confirmed && drafts.get(thread) === saved) drafts.delete(thread);
+  }, [drafts, thread, confirmed, saved]);
   const pending = draft?.pending;
   React.useEffect(() => {
     if (pending) void pending.then(refresh);
@@ -424,16 +440,24 @@ function useReply(id: string, drafts: ReplyDrafts, onReply: RowProps['onReply'])
   return {
     text: draft?.text ?? '',
     busy: !!pending,
+    error: draft?.error,
     onChange(text) {
-      if (text) drafts.set(id, { text });
-      else drafts.delete(id);
+      if (text) drafts.set(thread, { text });
+      else drafts.delete(thread);
       refresh();
     },
     onSend() {
       if (!draft || draft.pending || !draft.text.trim()) return;
-      draft.pending = onReply(id, draft.text)
+      delete draft.error;
+      draft.replyId ??= newReplyId();
+      draft.pending = onReply(thread.id, draft.text, draft.replyId)
         .then((ok) => {
-          if (ok && drafts.get(id) === draft) drafts.delete(id);
+          if (ok && drafts.get(thread) === draft) drafts.delete(thread);
+          else if (!ok) draft.error = 'Reply not saved';
+        })
+        .catch((error: unknown) => {
+          // This feedback belongs to the submitted buffer, even after leaving the page.
+          draft.error = error instanceof Error ? error.message : 'Reply not saved';
         })
         .finally(() => {
           delete draft.pending;
@@ -452,10 +476,10 @@ interface RowProps {
   onToggle: () => void;
   onStatus: () => Promise<boolean> | void;
   drafts: ReplyDrafts;
-  onReply: (id: string, text: string) => Promise<boolean>;
+  onReply: (id: string, text: string, replyId: string) => Promise<boolean>;
 }
 export function ThreadRow({ thread, about, expanded, pin, readOnly, onToggle, onStatus, drafts, onReply }: RowProps) {
-  const reply = useReply(thread.id, drafts, onReply);
+  const reply = useReply(thread, drafts, onReply);
   const [saving, setSaving] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const row = useRef<HTMLButtonElement>(null);

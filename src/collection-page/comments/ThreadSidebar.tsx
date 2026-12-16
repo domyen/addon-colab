@@ -19,7 +19,8 @@ import {
   threadGroups,
 } from './thread-list';
 import { Muted } from './thread-ui';
-import { ThreadRow, type ReplyDrafts } from './ThreadRow';
+import { ThreadRow } from './ThreadRow';
+import { replyDraftsFor, type ReplyDrafts } from './reply-drafts';
 import { isTyping } from './use-threads';
 
 /** The sidebar's width on screen, in CSS px at Storybook zoom 100%. */
@@ -37,7 +38,7 @@ export interface ThreadSidebarProps {
   navigation?: React.MutableRefObject<((step: 1 | -1) => void) | null>;
   /** Collapse without leaving the list. */
   onClose: () => void;
-  onReply: (threadId: string, body: string) => Promise<boolean>;
+  onReply: (threadId: string, body: string, replyId?: string) => Promise<boolean>;
   onResolve: (threadId: string) => Promise<boolean> | void;
   onReopen: (threadId: string) => Promise<boolean> | void;
   /** Threads can be read, not answered, resolved or reopened (a static build). */
@@ -302,8 +303,8 @@ export function ThreadSidebar({
   const groups = useMemo(() => threadGroups(threads, items, filter), [threads, items, filter]);
   const open = openId ? threads.find((thread) => thread.id === openId) : undefined;
 
-  const localDrafts = useRef<ReplyDrafts>(new Map());
-  const replyDrafts = drafts ?? localDrafts.current;
+  const [localDrafts] = useState(() => replyDraftsFor());
+  const replyDrafts = drafts ?? localDrafts;
   const listRef = useRef<HTMLDivElement>(null);
   const asideRef = useRef<HTMLElement>(null);
   const visible = useMemo(() => groups.flatMap((group) => group.threads.map((t) => t.id)), [groups]);

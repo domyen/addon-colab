@@ -165,20 +165,16 @@ export function useThreads({ collection, channel, onError, readOnly = false }: U
   );
 
   const reply = useCallback(
-    async (threadId: string, body: string) => {
-      try {
-        await requestCollection(channel, 'addReply', {
-          collectionId,
-          threadId,
-          reply: { author: 'user', body: body.trim() },
-        });
-        return true;
-      } catch (error) {
-        onError(`Couldn't save the reply: ${describe(error)}`);
-        return false;
-      }
+    async (threadId: string, body: string, replyId?: string) => {
+      await requestCollection(channel, 'addReply', {
+        collectionId,
+        threadId,
+        replyId,
+        reply: { author: 'user', body: body.trim() },
+      });
+      return true;
     },
-    [collectionId, channel, onError],
+    [collectionId, channel],
   );
 
   // Bare targets already asked for, so each is filled once per page however often its pin is placed.
