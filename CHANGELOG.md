@@ -4,6 +4,37 @@ All notable changes to `storybook-addon-colab` are recorded here. The format fol
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-16
+
+### Added
+
+- **Select several stories.** <kbd>Shift</kbd>-click a story's title or its paused preview to add it to the selection or take it out, or drag on the empty canvas to select every story the rectangle touches (hold <kbd>Shift</kbd> to add to the selection). <kbd>Shift</kbd>+<kbd>2</kbd> zooms to the selected stories. <kbd>Esc</kbd> clears the selection. <kbd>Delete</kbd> and <kbd>Backspace</kbd> still remove a story only when it is the only one selected. ([#62](https://github.com/winkerVSbecks/addon-colab/pull/62))
+- **Comment on one story without turning Comments on.** Double-click a paused preview to inspect just that story: the comment box opens on what you double-clicked, ready to type, and the story stays paused. Or press <kbd>I</kbd> on a story's title to make it live and inspect it, so clicks pick elements to comment on while it plays. <kbd>Esc</kbd> ends inspection and leaves the story paused or live, as it was. ([#62](https://github.com/winkerVSbecks/addon-colab/pull/62), [#63](https://github.com/winkerVSbecks/addon-colab/pull/63))
+- **Hand tool.** Press <kbd>H</kbd> to pan by dragging anywhere on the canvas, stories included, and <kbd>V</kbd> to go back to selecting. ([#62](https://github.com/winkerVSbecks/addon-colab/pull/62))
+- **Local guidance (opt-in, macOS and Linux only).** Start Storybook with `COLAB_GUIDANCE=1` and `--host 127.0.0.1`, and a trusted program on the same machine can show a story or a collection in your open Storybook tab, point at a heading or element, or walk you through an ordered list of comment threads. It works through Storybook's attached tools CLI, a command line or a local stdio MCP client, not the addon's MCP endpoint. It is off by default and never part of a static build. See [Guide the visible local Storybook](https://github.com/winkerVSbecks/addon-colab#guide-the-visible-local-storybook). ([#62](https://github.com/winkerVSbecks/addon-colab/pull/62), [#63](https://github.com/winkerVSbecks/addon-colab/pull/63))
+- **Image overviews (opt-in, development only).** With `COLAB_OVERVIEW=1`, `--host 127.0.0.1` and an `overview` provider in the addon options, the canvas shows images of public, deterministic stories while the real ones load, and keeps the previous collection on screen until the next one has something to show (at most 1.4 seconds). In this mode a paused story also keeps its old preview during a code edit, labelled **Previous · Updating…**, until the new one is ready. Your project supplies the images. See [Image overviews for public fixtures](https://github.com/winkerVSbecks/addon-colab#image-overviews-for-public-fixtures). ([#63](https://github.com/winkerVSbecks/addon-colab/pull/63))
+- **Park Live stories (opt-in, development only).** With `COLAB_PARK_LIVE=1` and `--host 127.0.0.1`, live stories and unsent comments are kept when you switch collections. Timers, animations and media in the hidden live stories pause until you return; workers and network activity don't. Each story kept this way uses memory. See [Park Live stories](https://github.com/winkerVSbecks/addon-colab#park-live-stories). ([#63](https://github.com/winkerVSbecks/addon-colab/pull/63))
+- **`collectionA11y: 'document'` addon option.** In development, limits the accessibility addon's check on a collection page to the page itself instead of going into every story on it. Use it if those checks make quick switches between collections reload the preview, and check the stories on their own pages. ([#63](https://github.com/winkerVSbecks/addon-colab/pull/63))
+
+### Changed
+
+- **Dragging the empty canvas selects instead of panning.** It now draws a selection rectangle. To pan, hold <kbd>Space</kbd> and drag, drag with the middle mouse button, press <kbd>H</kbd> for the hand tool, or scroll. ([#62](https://github.com/winkerVSbecks/addon-colab/pull/62))
+- **The story header's button says what it does: Live or Pause.** It used to name the story's state. Now a paused story's button reads **Live** (press it to make the story live) and a live story's reads **Pause**. ([#62](https://github.com/winkerVSbecks/addon-colab/pull/62))
+- **Live and Open always show in a story's header.** They used to appear only on hover, selection or keyboard focus. ([#63](https://github.com/winkerVSbecks/addon-colab/pull/63))
+- **Stories on the canvas load only once they are on screen, one at a time.** They used to start loading a little before they came into view, up to three at once. The story you are working with goes first. ([#63](https://github.com/winkerVSbecks/addon-colab/pull/63))
+- **Opening a thread centres its pin.** Choosing a thread pinned to an element brings the pin to the middle of the canvas, at 100% zoom or closer, instead of fitting the whole story in view. A thread on a whole story still fits the story. ([#62](https://github.com/winkerVSbecks/addon-colab/pull/62))
+- **A story's grip shows only on keyboard focus.** Drag a story by its title bar, or <kbd>Tab</kbd> to the grip and use the arrow keys. ([#62](https://github.com/winkerVSbecks/addon-colab/pull/62))
+- **Clicking anywhere outside an empty comment box closes it**, including on a story or in Storybook's own UI. Clicking another element used to move the box there. A draft with text is still kept at its pin. ([#62](https://github.com/winkerVSbecks/addon-colab/pull/62))
+- **Back to <collection> comes first in Storybook's toolbar.** ([#62](https://github.com/winkerVSbecks/addon-colab/pull/62))
+
+### Fixed
+
+- **<kbd>Space</kbd>-drag and middle-drag pan over live stories too**, also while the story has keyboard focus. Typing in a live story's fields is left alone. ([#62](https://github.com/winkerVSbecks/addon-colab/pull/62))
+- **Stories keep their size while they reload.** A story you have already seen in the tab takes its last measured size until it is measured again, so its neighbours don't jump. ([#62](https://github.com/winkerVSbecks/addon-colab/pull/62))
+- **Switching between Live and Pause keeps the story's scroll position.** ([#62](https://github.com/winkerVSbecks/addon-colab/pull/62))
+- **The comment box stays visible when its pin is partly off the edge of the canvas.** ([#62](https://github.com/winkerVSbecks/addon-colab/pull/62))
+- **Resize handles no longer cover the story next to them.** When stories are close together or the canvas is zoomed out, a handle uses only the free space between them. ([#63](https://github.com/winkerVSbecks/addon-colab/pull/63))
+
 ## [0.5.0] - 2026-12-08
 
 **Warning: deployed Storybooks now include comment threads.** Publishing is on by default, so a static build (`storybook build`, Chromatic) includes every collection's comment threads, and the comment text becomes visible to anyone who can see the Storybook. To keep threads out, turn publishing off: `addons: [{ name: 'storybook-addon-colab', options: { publishCollections: false } }]`. ([#53](https://github.com/winkerVSbecks/addon-colab/pull/53))
@@ -169,7 +200,8 @@ The first pre-release. Install it with `npm install -D storybook-addon-colab@nex
 
 See [Known limitations](https://github.com/winkerVSbecks/addon-colab#known-limitations) and [How comment pins find their element](https://github.com/winkerVSbecks/addon-colab#how-comment-pins-find-their-element-and-when-they-dont) in the README for the full list.
 
-[Unreleased]: https://github.com/winkerVSbecks/addon-colab/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/winkerVSbecks/addon-colab/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/winkerVSbecks/addon-colab/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/winkerVSbecks/addon-colab/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/winkerVSbecks/addon-colab/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/winkerVSbecks/addon-colab/compare/v0.3.0...v0.4.0

@@ -1,6 +1,6 @@
 {
   "name": "storybook-addon-colab",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "CoLab: collect stories in a collection, see them full size on a canvas you pan, zoom and arrange, at any viewport, discuss them in threads pinned to elements, and let a coding agent build collections and work through feedback over MCP",
   "keywords": [
     "storybook-addon",
