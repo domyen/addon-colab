@@ -18,6 +18,8 @@ interface LoadQueueOptions {
 export interface LoadHandle {
   /** Starts the task now if it is still queued, even when every slot is taken. */
   forceStart: () => void;
+  /** Prefetch uses the next available slot, respecting pan holds and concurrency. */
+  prioritize?: () => void;
   /** Gives the slot back (or leaves the queue). Safe to call more than once. */
   release: () => void;
 }
@@ -85,6 +87,12 @@ export function createLoadQueue({
       queue.push(task);
       drain();
       return {
+        prioritize: () => {
+          if (task.state !== 'queued') return;
+          queue.splice(queue.indexOf(task), 1);
+          queue.unshift(task);
+          drain();
+        },
         forceStart: () => {
           if (task.state !== 'queued') return;
           queue.splice(queue.indexOf(task), 1);

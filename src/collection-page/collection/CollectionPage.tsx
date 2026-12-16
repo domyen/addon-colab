@@ -518,13 +518,15 @@ const CollectionItem = memo(function CollectionItem({
       }}
     >
       <StoryFrame
+        itemId={item.id}
         storyId={item.storyId}
         width={previewWidth ?? width}
         height={previewHeight ?? item.height}
         estimatedHeight={frame.estimatedHeight}
         onMeasure={(height) => {
           setNatural(height);
-          if (previewWidth === null && temporaryWidth === undefined) rememberFrameSize(frame.sizeKey, width, height);
+          if (!parked && previewWidth === null && temporaryWidth === undefined)
+            rememberFrameSize(frame.sizeKey, width, height);
         }}
         viewport={frame.global}
         globals={globals}
@@ -689,6 +691,7 @@ export function CollectionPage({
   // Changes this page made, shown until the store's change event brings the collection back.
   const [optimistic, setOptimistic] = useState<{ base: CollectionFile; collection: CollectionFile } | null>(null);
   const parked = useParked(collection.id);
+  const resumed = useRef(false);
   const shown = optimistic && optimistic.base === collection ? optimistic.collection : collection;
   const [live, setLive] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<PageNoticeContent | null>(null);
@@ -766,7 +769,10 @@ export function CollectionPage({
     request();
     // A page kept while a story was shown (`keep-alive.tsx`) is not mounted again when it is shown
     // again, so it asks again: that restores the selection Back brings, and clears the Back target.
-    const offShown = onCollectionShown(request);
+    const offShown = onCollectionShown(() => {
+      if (!isCollectionParked(collection.id)) resumed.current = true;
+      request();
+    });
     return () => {
       channel.off(FRAME_SELECTION, onSelection);
       offShown();
@@ -1608,7 +1614,7 @@ export function CollectionPage({
       if (revealSelection.current !== itemId || selectedNow.current !== itemId || isCollectionParked(collection.id))
         return;
       revealSelection.current = null;
-      if (!keepView) return focusStory(itemId);
+      if (!keepView && !resumed.current) return focusStory(itemId);
       // A saved camera belongs to the collection. A different deep link in
       // this tab can select an item whose document is still offscreen.
       const story = storyFor(itemId);

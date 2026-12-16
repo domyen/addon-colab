@@ -14,10 +14,12 @@ function Page({ label }: { label: string }) {
   return React.createElement('p', { 'data-page': label, 'data-mount': id }, label);
 }
 
-const kept = () => document.querySelector<HTMLElement>('[data-colab-kept]');
+const kept = () =>
+  document.querySelector<HTMLElement>('[data-colab-kept]:not([inert])') ??
+  document.querySelector<HTMLElement>('[data-colab-kept="a"]');
 const shown = () => kept()?.querySelector('p');
 
-const show = (key: string, label = key) => act(() => showKeptPage(key, React.createElement(Page, { label })));
+const show = (key: string, label = key) => act(() => showKeptPage(key, React.createElement(Page, { label }), 2));
 const park = (key: string) => act(() => parkKeptPage(key));
 
 afterEach(() => {
@@ -56,13 +58,14 @@ describe('keep-alive', () => {
     expect(isCollectionParked()).toBe(false);
   });
 
-  it('replaces the kept page with another collection, and ignores parking the replaced one', async () => {
+  it('keeps the previous collection inert and ignores its late cleanup', async () => {
     await show('a');
     const mount = shown()?.getAttribute('data-mount');
     await show('b');
+    expect(document.querySelectorAll('[data-colab-kept] p')).toHaveLength(2);
+    expect(document.querySelector('[data-colab-kept="a"]')?.hasAttribute('inert')).toBe(true);
     expect(isCollectionParked('a')).toBe(true);
     expect(isCollectionParked('b')).toBe(false);
-    expect(document.querySelectorAll('[data-colab-kept] p')).toHaveLength(1);
     expect(shown()?.textContent).toBe('b');
     expect(shown()?.getAttribute('data-mount')).not.toBe(mount);
 
@@ -72,15 +75,21 @@ describe('keep-alive', () => {
     expect(isCollectionParked()).toBe(false);
   });
 
-  it('uses one container however many times pages are shown', async () => {
+  it('restores the same tree, evicts the least recent page and never keeps a third', async () => {
     await show('a');
+    const first = shown();
     await show('b');
     await show('a');
-    expect(document.querySelectorAll('[data-colab-kept]')).toHaveLength(1);
+    expect(shown()).toBe(first);
+    await show('c');
+    expect(document.querySelector('[data-colab-kept="b"]')).toBeNull();
+    expect(document.querySelectorAll('[data-colab-kept]')).toHaveLength(2);
+    await show('a');
+    expect(shown()).toBe(first);
   });
 
   it('tells the page when it is shown again, but not when another page replaces it', async () => {
-    // A page the earlier tests did not leave kept.
+    // Opening a new page must not deliver a resume event.
     await show('b');
     await show('a');
     const shown = vi.fn();
@@ -89,7 +98,7 @@ describe('keep-alive', () => {
     await show('a');
     expect(shown).toHaveBeenCalledTimes(1);
     await park('a');
-    await show('b');
+    await show('new');
     expect(shown).toHaveBeenCalledTimes(1);
     off();
   });

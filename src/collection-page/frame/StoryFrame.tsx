@@ -24,6 +24,7 @@ import { measureNaturalStoryHeight, storyFrameUrl, storyManagerUrl } from './fra
 import { type LoadHandle, type LoadQueue, storyFrameQueue } from './load-queue';
 import { rememberPlaybackScroll } from './playback-scroll';
 import { openPausedFrame } from './paused-frame';
+import { TourSlot } from '../keep-alive';
 import { useNearViewport } from './use-near-viewport';
 import { listenToStory } from '../canvas/frame-input';
 import { forwardZoomWheel } from './zoom-wheel';
@@ -39,6 +40,7 @@ export function storyBodyHeight(height: number | undefined, measured: number | u
 }
 
 interface StoryFrameProps {
+  itemId?: string;
   storyId: string;
   /** Width of the story in CSS pixels. */
   width: number;
@@ -138,6 +140,7 @@ export function storyFrameTitles(storyId: string, story?: { title: string; name:
 const SCROLL_STYLE_ID = 'colab-story-frame-scroll';
 
 export function StoryFrame({
+  itemId,
   storyId,
   width,
   height,
@@ -167,7 +170,8 @@ export function StoryFrame({
   const rootRef = useRef<HTMLDivElement>(null);
   const [iframeElement, setIframeElement] = useState<HTMLIFrameElement | null>(null);
   const handleRef = useRef<LoadHandle | null>(null);
-  const classic = useNearViewport(rootRef);
+  const slot = React.useContext(TourSlot);
+  const classic = useNearViewport(rootRef, !!slot);
   const [load, setLoad] = useState<{ key: string; status: FrameStatus }>({ key: '', status: { kind: 'idle' } });
   const [measured, setMeasured] = useState<number | undefined>(undefined);
   /** Bumped to reload the iframe (Retry). */
@@ -208,6 +212,7 @@ export function StoryFrame({
   const key = src + '#' + boot;
   // Only a requested paused tour destination may boot ahead of the camera.
   // The manager aborts this lease on cancellation, departure or timeout.
+  const [prefetch, setPrefetch] = useState(false);
   const [tourLease, setTourLease] = useState<AbortSignal>();
   useEffect(() => {
     const root = rootRef.current;
@@ -215,13 +220,18 @@ export function StoryFrame({
     const wake = (event: Event) => {
       const signal = (event as CustomEvent<AbortSignal>).detail;
       if (!signal || signal.aborted || typeof signal.addEventListener !== 'function') return;
+      setPrefetch(event.type === 'colab-tour-next');
       setTourLease(signal);
       signal.addEventListener('abort', () => setTourLease((current) => (current === signal ? undefined : current)), {
         once: true,
       });
     };
     root.addEventListener('colab-tour-wake', wake);
-    return () => root.removeEventListener('colab-tour-wake', wake);
+    root.addEventListener('colab-tour-next', wake);
+    return () => {
+      root.removeEventListener('colab-tour-wake', wake);
+      root.removeEventListener('colab-tour-next', wake);
+    };
   }, [live]);
   const touring = !!tourLease && !tourLease.aborted && !live;
   // Preserve a ready, unchanged paused document while this ordered review
@@ -245,7 +255,7 @@ export function StoryFrame({
     return () => root.removeEventListener('colab-tour-hold', retain);
   }, [readyForTour, key]);
   const keep = readyForTour && retainedTour?.key === key && !retainedTour.signal.aborted;
-  const near = classic || touring || keep;
+  const near = slot ? !live && slot.itemId === itemId && slot.storyId === storyId : classic || touring || keep;
   const failed = load.key === key && (load.status.kind === 'error' || load.status.kind === 'missing');
   const status: FrameStatus = !near
     ? { kind: 'idle' }
@@ -269,8 +279,10 @@ export function StoryFrame({
     };
   }, [near, hold, queue, key]);
   useEffect(() => {
-    if (touring && !hold) handleRef.current?.forceStart();
-  }, [touring, hold, key]);
+    if (!near || hold) return;
+    if (touring && !prefetch) handleRef.current?.forceStart();
+    else if (slot || touring) handleRef.current?.prioritize?.();
+  }, [touring, prefetch, slot, near, hold, key]);
 
   useEffect(() => {
     if (status.kind === 'ready' || status.kind === 'missing' || status.kind === 'error') handleRef.current?.release();

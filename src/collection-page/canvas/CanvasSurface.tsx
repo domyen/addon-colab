@@ -254,7 +254,7 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
   const paintFrame = useRef<number | null>(null);
   const save = useCallback(() => {
     const view = viewRef.current;
-    if (view === transient.current) return;
+    if (view === transient.current || isCollectionParked(collectionId)) return;
     try {
       sessionStorage.setItem(viewportStorageKey(collectionId), JSON.stringify(view));
     } catch {
@@ -275,7 +275,7 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
     painted.current = next;
     Object.assign(root.style, gridStyle(next));
     root.dispatchEvent(new Event(CANVAS_MOVED_EVENT, { bubbles: true }));
-    storyFrameQueue.hold(MOVE_SETTLE_MS);
+    if (!isCollectionParked(collectionId)) storyFrameQueue.hold(MOVE_SETTLE_MS);
     save();
   }, [save]);
   const applyView = useCallback(

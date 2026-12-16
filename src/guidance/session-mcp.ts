@@ -6,7 +6,7 @@ import { openTour } from './session';
 // Optional direct attachment for hosts that can launch an approved foreground
 // stdio tool. No discovery endpoint, no registration, no port supplied by a call.
 export async function runTourMcp(port: string, args: string[]) {
-  const pins = args[1]?.split(',') ?? [];
+  const pins = [...(args[1]?.split(',') ?? []), ...(args[3]?.split(',') ?? [])];
   const server = new McpServer({ name: 'colab-tour', version: '1.0.0' });
   let reply: object | undefined;
   const resolutions = new Map<number, object>();

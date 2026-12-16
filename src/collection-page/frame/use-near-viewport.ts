@@ -23,32 +23,56 @@ function scrollRoot(element: Element): Element | null {
   return null;
 }
 
-export function useNearViewport(ref: RefObject<Element | null>): boolean {
+// Storybook briefly sets the whole preview to zero size before the
+// collection parks. That observation says nothing about a frame's position.
+// The next measurable intersection still evicts frames moved off canvas.
+export function shouldEvict(
+  entry: Pick<IntersectionObserverEntry, 'isIntersecting' | 'rootBounds'> | undefined,
+  canvas: boolean,
+) {
+  if (!entry || entry.isIntersecting) return false;
+  const bounds = entry.rootBounds;
+  return !(canvas && bounds && bounds.width === 0 && bounds.height === 0);
+}
+
+export function useNearViewport(ref: RefObject<Element | null>, disabled = false): boolean {
   const [near, setNear] = useState(false);
 
   useEffect(() => {
     const element = ref.current;
-    if (!element) return;
+    if (disabled || !element) return;
     if (typeof IntersectionObserver === 'undefined') {
       setNear(true);
       return;
     }
     const root = scrollRoot(element);
-    const mount = new IntersectionObserver(([entry]) => entry?.isIntersecting && setNear(true), {
-      root,
-      rootMargin: MOUNT_MARGIN,
-    });
-    const evict = new IntersectionObserver(([entry]) => entry && !entry.isIntersecting && setNear(false), {
-      root,
-      rootMargin: EVICT_MARGIN,
-    });
-    mount.observe(element);
-    evict.observe(element);
+    // Focused tours use the ordinary viewport observers with a tighter
+    // spatial buffer. Leases, not proximity to unrelated frames, warm the route.
+    let mount: IntersectionObserver, evict: IntersectionObserver;
+    const observe = () => {
+      mount?.disconnect();
+      evict?.disconnect();
+      const focused = root?.hasAttribute('data-colab-tour-mode');
+      mount = new IntersectionObserver(([entry]) => entry?.isIntersecting && setNear(true), {
+        root,
+        rootMargin: focused ? '0px' : MOUNT_MARGIN,
+      });
+      const canvas = !!root?.hasAttribute('data-story-frame-root');
+      evict = new IntersectionObserver(([entry]) => shouldEvict(entry, canvas) && setNear(false), {
+        root,
+        rootMargin: focused ? '5%' : EVICT_MARGIN,
+      });
+      mount.observe(element);
+      evict.observe(element);
+    };
+    observe();
+    root?.addEventListener('colab-tour-mode', observe);
     return () => {
+      root?.removeEventListener('colab-tour-mode', observe);
       mount.disconnect();
       evict.disconnect();
     };
-  }, [ref]);
+  }, [ref, disabled]);
 
   return near;
 }

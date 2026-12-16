@@ -1,91 +1,215 @@
 /**
- * Keeps the last collection page alive while another story is shown, so coming back to it is instant
- * (issue #38). Storybook unmounts a story's tree when another story is selected, and a story frame's
- * iframe that leaves the document boots its whole Storybook preview again when it comes back. So the
- * page is not rendered in the story's tree: it lives in its own React root on the preview's `<body>`,
- * and the collection entry renders `KeptCollectionPage`, which shows it while mounted and parks it
- * (hidden, inert, still subscribed to its collection) when unmounted.
- *
- * Only one page is kept: opening another collection replaces it, so the frames of one collection at
- * most stay loaded in the background.
+ * Keep the current and previous collection in their own stable roots. Reordering or
+ * detaching an iframe reboots its preview. The roots never move, and the frames share
+ * one document budget and one load queue. Only the selected page can take input.
  */
 import React, { useLayoutEffect } from 'react';
+import { flushSync } from 'react-dom';
 import { type Root, createRoot } from 'react-dom/client';
 
 import { setCollectionParked } from './parked';
 
-/** On the kept page's container while it is parked. */
 export const PARKED_ATTRIBUTE = 'data-colab-parked';
 
 interface Host {
   container: HTMLElement;
   root: Root;
-  /** The page it shows (the collection's file id), or null before the first. */
-  key: string | null;
+  page?: React.ReactElement;
+  slot?: Slot;
+  release?: () => void;
 }
 
-const HOST = Symbol.for('storybook-addon-colab/kept-collection');
+const HOSTS = Symbol.for('storybook-addon-colab/kept-collections');
+type Store = { [HOSTS]?: Map<string, Host> };
 
-type Store = { [HOST]?: Host };
-
-function existingHost(): Host | undefined {
-  const host = (globalThis as Store)[HOST];
-  return host?.container.isConnected ? host : undefined;
+function hosts() {
+  return ((globalThis as Store)[HOSTS] ??= new Map<string, Host>());
 }
 
-function host(): Host {
-  const existing = existingHost();
-  if (existing) return existing;
-  const container = document.createElement('div');
-  container.setAttribute('data-colab-kept', '');
-  document.body.appendChild(container);
-  const created: Host = { container, root: createRoot(container), key: null };
-  (globalThis as Store)[HOST] = created;
-  return created;
+function hide({ container }: Host) {
+  container.setAttribute(PARKED_ATTRIBUTE, '');
+  container.setAttribute('inert', '');
+  container.setAttribute('aria-hidden', 'true');
+  container.style.visibility = 'hidden';
+  container.style.pointerEvents = 'none';
 }
 
-function setParked({ container, key }: Host, parked: boolean, { notify = true }: { notify?: boolean } = {}) {
-  setCollectionParked(parked, { key: key ?? undefined, notify });
-  if (parked) {
-    container.setAttribute(PARKED_ATTRIBUTE, '');
-    container.setAttribute('inert', '');
-    container.setAttribute('aria-hidden', 'true');
-    // Hidden, not `display: none`: the story frames keep their size and their measured heights.
-    container.style.visibility = 'hidden';
-    container.style.pointerEvents = 'none';
-  } else {
-    container.removeAttribute(PARKED_ATTRIBUTE);
-    container.removeAttribute('inert');
-    container.removeAttribute('aria-hidden');
-    container.style.visibility = '';
-    container.style.pointerEvents = '';
+// A tour can prepare one adjacent collection, never a second visible canvas.
+// Its inert root uses the real collection channel, theme, viewports and globals.
+// Only the requested paused story can mount. Promotion keeps the same DOM tree.
+interface Slot {
+  itemId: string;
+  storyId: string;
+  signal: AbortSignal;
+}
+export const TourSlot = React.createContext<Slot | undefined>(undefined);
+
+function render(host: Host) {
+  host.root.render(<TourSlot.Provider value={host.slot}>{host.page}</TourSlot.Provider>);
+}
+function release(host: Host) {
+  host.release?.();
+  host.release = undefined;
+  host.slot = undefined;
+  delete host.container.dataset.colabPreparing;
+}
+function reserve(key: string, host: Host, slot: Slot) {
+  release(host);
+  host.slot = slot;
+  host.container.dataset.colabPreparing = slot.itemId;
+  const clear = () => {
+    if (host.slot !== slot) return;
+    release(host);
+    if (hosts().get(key) !== host) return;
+    if (!host.container.hasAttribute(PARKED_ATTRIBUTE)) {
+      render(host);
+      return;
+    }
+    hosts().delete(key);
+    queueMicrotask(() => {
+      host.root.unmount();
+      host.container.remove();
+    });
+  };
+  slot.signal.addEventListener('abort', clear, { once: true });
+  // The manager has selected this exact collection. Reuse the already
+  // rendered document while Storybook finishes its animation checks.
+  const promote = (event: Event) => {
+    const detail = (event as CustomEvent<{ item: string; promoted?: boolean }>).detail;
+    if (
+      !detail ||
+      detail.item !== slot.itemId ||
+      slot.signal.aborted ||
+      host.slot !== slot ||
+      !host.page ||
+      !host.container.hasAttribute(PARKED_ATTRIBUTE) ||
+      hosts().get(key) !== host ||
+      !host.container.querySelector('[data-story-frame-status="ready"] iframe[data-story-frame-open]')
+    )
+      return;
+    flushSync(() => showKeptPage(key, host.page!));
+    detail.promoted = true;
+  };
+  host.container.addEventListener('colab-tour-promote', promote);
+  host.release = () => {
+    slot.signal.removeEventListener('abort', clear);
+    host.container.removeEventListener('colab-tour-promote', promote);
+  };
+}
+function prepare(owner: Host, e: Event) {
+  const detail = (e as CustomEvent<Slot & { collectionId: string }>).detail;
+  if (!owner.page || !detail?.signal || detail.signal.aborted || owner.container.hasAttribute(PARKED_ATTRIBUTE)) return;
+  const key = detail.collectionId;
+  if (!key || !detail.itemId || !detail.storyId || !document.querySelector('meta[name="colab-guidance"]')) return;
+  if (key === owner.container.dataset.colabKept) {
+    // Keep only this frame if the manager commits a handoff.
+    reserve(key, owner, detail);
+    return;
   }
+  if (hosts().has(key) || hosts().size !== 1) return;
+  const container = document.createElement('div');
+  container.dataset.colabKept = key;
+  const host: Host = {
+    container,
+    root: createRoot(container),
+    page: React.cloneElement(owner.page as React.ReactElement<{ fileId: string }>, { fileId: key }),
+  };
+  hide(host);
+  reserve(key, host, detail);
+  hosts().set(key, host);
+  document.body.appendChild(container);
+  render(host);
 }
 
-/** Shows `page` as the kept page for `key`, replacing any other kept page. */
-export function showKeptPage(key: string, page: React.ReactElement): void {
-  const current = host();
-  // The same page shown again is told so (`onCollectionShown`); a new page mounts instead.
-  const same = current.key === key;
-  current.key = key;
-  setParked(current, false, { notify: same });
-  current.root.render(<React.Fragment key={key}>{page}</React.Fragment>);
+/** The newest entry is last. The previous page stays subscribed to file changes. */
+export function showKeptPage(key: string, page: React.ReactElement, limit = 1): void {
+  const pages = hosts();
+  let current = pages.get(key);
+  const resume = current?.container.hasAttribute(PARKED_ATTRIBUTE);
+  pages.delete(key);
+  for (const other of pages.values()) {
+    hide(other);
+    if (other.slot && !other.slot.signal.aborted) {
+      limit = 2;
+      // Let the destination paint before removing the old collection's
+      // paused documents. Disposing dozens synchronously can block the paint.
+      if (!other.container.hasAttribute('data-colab-trim')) {
+        other.container.dataset.colabTrim = '';
+        const trim = () => {
+          delete other.container.dataset.colabTrim;
+          if (other.container.isConnected && other.container.hasAttribute(PARKED_ATTRIBUTE) && other.slot)
+            render(other);
+        };
+        setTimeout(trim, 180);
+      }
+    }
+  }
+  if (!current?.container.isConnected) {
+    const container = document.createElement('div');
+    container.setAttribute('data-colab-kept', key);
+    document.body.appendChild(container);
+    current = { container, root: createRoot(container) };
+  }
+  pages.set(key, current);
+  while (pages.size > limit) {
+    const [oldest, evicted] = pages.entries().next().value!;
+    pages.delete(oldest);
+    release(evicted);
+    // Storybook is in a React layout effect. Unmount the discarded root outside that commit.
+    queueMicrotask(() => {
+      evicted.root.unmount();
+      evicted.container.remove();
+    });
+  }
+  const { container } = current;
+  container.removeAttribute(PARKED_ATTRIBUTE);
+  container.removeAttribute('inert');
+  container.removeAttribute('aria-hidden');
+  container.style.visibility = '';
+  container.style.pointerEvents = '';
+  setCollectionParked(false, { key, notify: !!resume });
+  current.page = page;
+  if (current.slot && resume) {
+    // Keep the reserved frame through the focus commit. Normal viewport
+    // loading resumes immediately after the camera lands, or on cancellation.
+    const host = current,
+      slot = current.slot;
+    const done = () => {
+      if (host.slot !== slot || host.container.hasAttribute(PARKED_ATTRIBUTE)) return;
+      release(host);
+      render(host);
+    };
+    const timer = setTimeout(done, 1500);
+    container.addEventListener('colab-tour-arrived', done, { once: true });
+    const old = host.release;
+    host.release = () => {
+      clearTimeout(timer);
+      container.removeEventListener('colab-tour-arrived', done);
+      old?.();
+    };
+  }
+  render(current);
 }
 
-/** Hides the kept page for `key`, keeping it alive. Does nothing if another page has replaced it. */
+/** Storybook may unmount an old entry after showing the next one. */
 export function parkKeptPage(key: string): void {
-  const current = existingHost();
-  if (current?.key === key) setParked(current, true);
+  const current = hosts().get(key);
+  if (!current || current.container.hasAttribute(PARKED_ATTRIBUTE)) return;
+  hide(current);
+  setCollectionParked(true, { key });
 }
 
-/**
- * Rendered in the story's tree in place of `page`: shows `page` (kept, see above) while mounted, with
- * its latest props, and parks it on unmount.
- */
 export function KeptCollectionPage({ pageKey, page }: { pageKey: string; page: React.ReactElement }) {
   useLayoutEffect(() => {
     showKeptPage(pageKey, page);
   });
+  useLayoutEffect(() => {
+    const host = hosts().get(pageKey);
+    if (!host || !document.querySelector('meta[name="colab-guidance"]')) return;
+    const onPrepare = (event: Event) => prepare(host, event);
+    host.container.addEventListener('colab-tour-prepare', onPrepare);
+    return () => host.container.removeEventListener('colab-tour-prepare', onPrepare);
+  }, [pageKey]);
   useLayoutEffect(() => () => parkKeptPage(pageKey), [pageKey]);
   return null;
 }

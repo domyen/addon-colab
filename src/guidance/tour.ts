@@ -1,3 +1,4 @@
+import { priority } from './priority';
 import type { Tour } from './target';
 import { scrollAncestors, storyDocument, storyRendered } from '../collection-page/comments/story-dom';
 import { frameScale, storyRectToLayer, scrollIntoScroller } from '../collection-page/comments/frame-geometry';
@@ -21,10 +22,57 @@ export function createTour(
 ) {
   let current: { canvas: HTMLElement; order: string; index: number } | undefined;
   let cancel = () => {};
-  let held: AbortController | undefined;
+  // One cancellable lease per destination, including a single prepared
+  // adjacent collection. Reuse the same document on forward and back.
+  const leases = new Map<string, AbortController>();
+  let lens: HTMLElement | undefined;
+  const focusMode = (next?: HTMLElement) => {
+    if (lens === next) return;
+    if (lens) {
+      delete lens.dataset.colabTourMode;
+      if (!lens.closest('[inert]')) lens.dispatchEvent(new Event('colab-tour-mode'));
+    }
+    lens = next;
+    if (next) {
+      next.dataset.colabTourMode = '';
+      next.dispatchEvent(new Event('colab-tour-mode'));
+    }
+  };
+  function lease(id: string) {
+    const existing = leases.get(id);
+    if (existing) return existing.signal;
+    const control = new AbortController();
+    leases.set(id, control);
+    return control.signal;
+  }
+  function transfer(route: Tour, canvas: HTMLElement) {
+    const prior = current && route.stops[current.index];
+    if (
+      !route.transfer ||
+      !route.session ||
+      !current ||
+      current.canvas !== canvas ||
+      current.order !== JSON.stringify([route.session, route.stops]) ||
+      !prior ||
+      prior.pinId !== route.from ||
+      prior.collectionId !== route.transfer.source ||
+      canvas.matches('[data-panning],[data-interacting],[data-selecting],[data-space]') ||
+      canvas.querySelector(
+        '[data-colab-draft-pin],[data-story-frame-live],[data-inspecting],textarea:focus,input:focus',
+      ) ||
+      canvas.querySelector('[data-colab-item][data-selected]')?.getAttribute('data-colab-item') !== prior.itemId
+    )
+      throw Error('navigation changed');
+    canvas.dispatchEvent(
+      new CustomEvent('colab-tour-prepare', { bubbles: true, detail: { ...prior, signal: lease(prior.pinId) } }),
+    );
+    cancel();
+    current = undefined;
+  }
   function close() {
-    held?.abort();
-    held = undefined;
+    for (const control of leases.values()) control.abort();
+    leases.clear();
+    focusMode();
     cancel();
     current = undefined;
   }
@@ -34,6 +82,7 @@ export function createTour(
     expires: number,
     check: () => void,
     timing?: { frameReady: number; firstVisible: number; settled: number },
+    confirmRoute?: () => Promise<void>,
   ) {
     const order = JSON.stringify([tour.session, tour.stops]);
     const resolved = (id: string) => {
@@ -41,8 +90,9 @@ export function createTour(
       canvas.dispatchEvent(new CustomEvent('colab-tour-status', { detail, bubbles: true }));
       return tour.resolved?.includes(id) || detail.resolved;
     };
-    if (tour.action !== 'show' && (current?.canvas !== canvas || current.order !== order)) throw Error('not found');
-    if (tour.action !== 'end' && tour.from && tour.stops[current!.index]?.pinId !== tour.from)
+    if (!tour.transfer && tour.action !== 'show' && (current?.canvas !== canvas || current.order !== order))
+      throw Error('not found');
+    if (!tour.transfer && tour.action !== 'end' && tour.from && tour.stops[current!.index]?.pinId !== tour.from)
       throw Error('navigation changed');
     if (tour.action === 'end') {
       const previous = tour.stops[current!.index]!;
@@ -50,14 +100,15 @@ export function createTour(
       return previous;
     }
     let index =
-      tour.action === 'show'
-        ? tour.stops.findIndex((s) => s.pinId === tour.pinId)
+      tour.action === 'show' || tour.transfer
+        ? tour.stops.findIndex((s) => s.pinId === (tour.transfer?.destination ?? tour.pinId))
         : current!.index + (tour.action === 'next' ? 1 : -1);
-    if (tour.action !== 'show') {
+    if (!tour.transfer && tour.action !== 'show') {
       while (tour.stops[index] && resolved(tour.stops[index]!.pinId)) index += tour.action === 'next' ? 1 : -1;
     }
     const stop = tour.stops[index];
-    if (!stop || resolved(stop.pinId)) throw Error('not found');
+    if (!stop || (stop.collectionId && stop.collectionId !== canvas.dataset.colabCollectionId) || resolved(stop.pinId))
+      throw Error('not found');
     if (tour.action === 'show') close();
     else {
       cancel();
@@ -146,7 +197,14 @@ export function createTour(
       if (!tour.stops[current.index + next]) return;
       void show(
         canvas,
-        { ...tour, from: undefined, resolved: undefined, action: next === 1 ? 'next' : 'previous', pinId: undefined },
+        {
+          ...tour,
+          transfer: undefined,
+          from: undefined,
+          resolved: tour.resolved,
+          action: next === 1 ? 'next' : 'previous',
+          pinId: undefined,
+        },
         Date.now() + 8000,
         () => {},
       ).catch(() => {});
@@ -163,24 +221,87 @@ export function createTour(
       if (matches.length !== 1 || item?.dataset.colabItemStory !== stop.storyId) throw Error('not found');
       const holder = item.querySelector<HTMLElement>('[data-story-frame]');
       if (!holder || holder.hasAttribute('data-story-frame-live')) throw Error('frame unavailable');
-      // Hold at most five already rendered, paused tour destinations.
-      // Never boot another frame for this purpose. A new session, Escape,
-      // visibility change, navigation, error or expiry releases all of them.
-      if (tour.session && tour.action === 'show') {
-        held = new AbortController();
-        const destinations = new Set(tour.stops.filter((s) => !resolved(s.pinId)).map((s) => s.itemId));
-        let budget = 5;
-        for (const entry of canvas.querySelectorAll<HTMLElement>('[data-colab-item]')) {
-          if (!budget) break;
-          const itemId = entry.dataset.colabItem;
-          if (!itemId || !destinations.delete(itemId)) continue;
-          const frame = entry.querySelector<HTMLElement>(
-            '[data-story-frame][data-story-frame-status="ready"]:not([data-story-frame-live])',
-          );
-          if (!frame?.querySelector('iframe[data-story-frame-open]')) continue;
-          frame.dispatchEvent(new CustomEvent('colab-tour-hold', { detail: held.signal, bubbles: true }));
-          budget--;
+      const standard = tour.session;
+      const ring = standard ? priority(tour.stops, index, resolved) : [];
+      const local = (s: Tour['stops'][number]) =>
+        !s.collectionId || s.collectionId === canvas.dataset.colabCollectionId;
+      const find = (s: Tour['stops'][number]) => {
+        const items = canvas.querySelectorAll<HTMLElement>('[data-colab-item="' + CSS.escape(s.itemId) + '"]');
+        if (items.length !== 1 || items[0]?.dataset.colabItemStory !== s.storyId) return null;
+        return items[0].querySelector<HTMLElement>('[data-story-frame]:not([data-story-frame-live])');
+      };
+      for (const [id, ctrl] of leases)
+        if (!ring.some((s) => s.pinId === id)) {
+          ctrl.abort();
+          leases.delete(id);
         }
+      // Retention cannot start any work. Hold ready adjacent frames before
+      // moving the camera can evict them. Cold work starts only after acknowledgement.
+      for (const s of ring) {
+        if (!local(s)) continue;
+        const frame = find(s);
+        if (frame?.dataset.storyFrameStatus === 'ready' && frame.querySelector('iframe[data-story-frame-open]'))
+          frame.dispatchEvent(new CustomEvent('colab-tour-hold', { bubbles: true, detail: lease(s.pinId) }));
+      }
+      function prepare() {
+        let cursor = 1;
+        const requested = new WeakSet<HTMLElement>();
+        const deadline = Date.now() + 10000;
+        const tick = () => {
+          if (
+            life.signal.aborted ||
+            !canvas.isConnected ||
+            document.hidden ||
+            canvas.closest('[inert]') ||
+            Date.now() >= deadline
+          )
+            return;
+          const s = ring[cursor];
+          if (!s) return;
+          if (
+            canvas.matches('[data-panning],[data-interacting],[data-selecting],[data-space]') ||
+            canvas.querySelector('[data-colab-draft-pin]')
+          )
+            return;
+          if (resolved(s.pinId)) {
+            cursor++;
+            tick();
+            return;
+          }
+          if (!local(s)) {
+            canvas.dispatchEvent(
+              new CustomEvent('colab-tour-prepare', { detail: { ...s, signal: lease(s.pinId) }, bubbles: true }),
+            );
+            // A staged collection may mount only its single requested story.
+            const other = doc.querySelector<HTMLElement>(
+              '[data-colab-kept="' +
+                CSS.escape(s.collectionId!) +
+                '"][inert] [data-colab-item="' +
+                CSS.escape(s.itemId) +
+                '"] [data-story-frame]',
+            );
+            if (other?.dataset.storyFrameStatus === 'ready') cursor++;
+          } else {
+            const frame = find(s);
+            if (!frame || frame.dataset.storyFrameStatus === 'error' || frame.dataset.storyFrameStatus === 'missing') {
+              cursor++;
+              tick();
+              return;
+            }
+            if (frame.dataset.storyFrameStatus === 'ready' && frame.querySelector('iframe[data-story-frame-open]')) {
+              frame.dispatchEvent(new CustomEvent('colab-tour-hold', { detail: lease(s.pinId), bubbles: true }));
+              cursor++;
+            } else if (frame.dataset.storyFrameStatus === 'idle' || frame.dataset.storyFrameStatus === 'queued') {
+              if (!requested.has(frame)) {
+                requested.add(frame);
+                frame.dispatchEvent(new CustomEvent('colab-tour-next', { detail: lease(s.pinId), bubbles: true }));
+              }
+            }
+          }
+          if (cursor < ring.length) timerId = window.setTimeout(tick, 50);
+        };
+        let timerId = window.setTimeout(tick, 0);
+        life.signal.addEventListener('abort', () => clearTimeout(timerId), { once: true });
       }
       const cold = holder.dataset.storyFrameStatus !== 'ready';
       holder.dispatchEvent(new CustomEvent('colab-tour-wake', { bubbles: true, detail: life.signal }));
@@ -291,6 +412,7 @@ export function createTour(
       )
         throw Error('not visible');
       if (timing) timing.firstVisible = Date.now();
+      if (confirmRoute) await confirmRoute();
       await selectFrame(canvas, stop.itemId, wait);
       guard();
       const last = resolve();
@@ -360,6 +482,12 @@ export function createTour(
       canvas.append(panel);
       if (timing) timing.settled = Date.now();
       current = { canvas, order, index };
+      if (standard) {
+        holder.dispatchEvent(new CustomEvent('colab-tour-wake', { detail: lease(stop.pinId), bubbles: true }));
+        canvas.dispatchEvent(new Event('colab-tour-arrived', { bubbles: true }));
+        focusMode(canvas);
+        prepare();
+      }
       timer = window.setTimeout(close, 120000);
       return stop;
     } catch (e) {
@@ -367,5 +495,5 @@ export function createTour(
       throw e;
     }
   }
-  return { show, close };
+  return { show, close, transfer };
 }

@@ -51,11 +51,15 @@ export function tourSession(
   resolve: (pin: string) => Promise<boolean>,
   output: (event: object) => void,
   timed = false,
+  second?: { id: string; list: string },
 ) {
-  const pins = list.split(',');
+  const extra = second?.list.split(',') ?? [];
+  const pins = [...list.split(','), ...extra];
+  const owner = (pin: string) => (second && extra.includes(pin) ? second.id : collection);
   if (
     !key.safeParse(collection).success ||
-    list.length > 650 ||
+    list.length + (second?.list.length ?? 0) > 650 ||
+    (second && (!key.safeParse(second.id).success || second.id === collection)) ||
     pins.length > 20 ||
     new Set(pins).size !== pins.length ||
     !pins.every((p) => key.safeParse(p).success)
@@ -66,7 +70,12 @@ export function tourSession(
   let current = '',
     done = false;
   let writes = Promise.resolve();
-  const move = (action: string, pin: string) => send(['tour', collection, action, list, pin, session, current]);
+  const move = (action: string, pin: string) =>
+    send(
+      second
+        ? ['route', collection, action, list, pin, session, current, second.id, second.list]
+        : ['tour', collection, action, list, pin, session, current],
+    );
   async function close() {
     if (done) return;
     done = true;
@@ -77,7 +86,7 @@ export function tourSession(
       cleared:
         !current ||
         (closed?.ok === true &&
-          closed.collectionId === collection &&
+          closed.collectionId === owner(current) &&
           !!closed.stop &&
           pins.includes(closed.stop.pinId)),
       ...(closed?.error ? { error: closed.error } : {}),
@@ -115,8 +124,8 @@ export function tourSession(
     if (
       !result.ok ||
       !result.visible ||
-      result.collectionId !== collection ||
       !stop ||
+      result.collectionId !== owner(stop.pinId) ||
       !pins.includes(stop.pinId) ||
       !stop.itemId ||
       (action === 'show'
@@ -137,6 +146,7 @@ export function tourSession(
       ...(timing ? { timing } : {}),
       confirmed: true,
       pin: current,
+      ...(second ? { collectionId: owner(current) } : {}),
       item: stop.itemId,
       ...(approved ? { queued: approved } : {}),
     });
@@ -161,9 +171,10 @@ export function tourSession(
   };
 }
 
-// A single foreground process, bound to the invoking project, its server and one ordered list.
+// A single foreground process, bound to the invoking project, its server and one immutable route of one or two collections.
 export function openTour(port: string, args: string[], output: (event: object) => void) {
-  if (process.env.COLAB_GUIDANCE !== '1' || args.length !== 2) throw Error('Local guidance required');
+  if (process.env.COLAB_GUIDANCE !== '1' || (args.length !== 2 && args.length !== 4))
+    throw Error('Local guidance required');
   const path = guidePath(port);
   const initial = statSync(path, { bigint: true });
   const check = () => {
@@ -173,6 +184,7 @@ export function openTour(port: string, args: string[], output: (event: object) =
   };
   check();
   const collection = args[0]!;
+  const second = args.length === 4 ? { id: args[2]!, list: args[3]! } : undefined;
   return tourSession(
     collection,
     args[1]!,
@@ -189,10 +201,11 @@ export function openTour(port: string, args: string[], output: (event: object) =
     },
     async (pin) => {
       check();
-      return resolvePrior(port, collection, pin);
+      return resolvePrior(port, second?.list.split(',').includes(pin) ? second.id : collection, pin);
     },
     output,
     process.env.COLAB_TOUR_TIMING === '1',
+    second,
   );
 }
 export async function runSession(port: string, args: string[]) {

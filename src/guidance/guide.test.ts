@@ -158,3 +158,40 @@ it('limits tours to ordered open element pins in the named frame without sending
   file.items.length = 0;
   await expect(resolve('one')).rejects.toThrow();
 });
+
+it('validates a complete two-collection route and binds each transfer to an open indexed destination', async () => {
+  const files = ['demo', 'other'].map((id, i) => {
+    const f = createCollectionFile({ id, name: id });
+    f.items.push({ id: 'same-item-id', storyId });
+    f.threads.push({
+      id: i ? 'two' : 'one',
+      author: 'agent',
+      status: 'open',
+      body: 'do not forward',
+      createdAt: f.createdAt,
+      replies: [],
+      anchor: {
+        type: 'element',
+        itemId: 'same-item-id',
+        target: { storyId, title: 'Example', text: 'exact', selector: 'h1', html: '<h1>', importPath: './demo' },
+      },
+    });
+    return f;
+  });
+  const session = '01931426-f674-7508-bd11-067f960cddaf';
+  const call = (action = 'next', from = 'one', ids = 'two') =>
+    resolveGuide(
+      ['route', 'demo', action, 'one', '', session, from, 'other', ids],
+      { ...index, 'colab-collection-other--collection': index[collection]! },
+      { get: async ({ id }) => files.find((f) => f.id === id)! },
+    );
+  const dest = await call();
+  expect(dest.collectionId).toBe('other');
+  expect(dest.tour?.transfer).toEqual({ source: 'demo', destination: 'two' });
+  expect(JSON.stringify(dest)).not.toContain('do not forward');
+  expect((await call('previous', 'two')).tour?.transfer).toEqual({ source: 'other', destination: 'one' });
+  await expect(call('next', 'bad')).rejects.toThrow();
+  await expect(call('next', 'one', 'two,two')).rejects.toThrow();
+  files[1]!.threads[0]!.status = 'resolved';
+  await expect(call()).rejects.toThrow();
+});
