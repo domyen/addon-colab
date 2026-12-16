@@ -1,5 +1,6 @@
 import { PassiveWork } from './activity';
 import { matchingFootprint, matchingRender } from './signature';
+import { sharperDecodedTier } from './photo-density';
 import { AssetCache, DecodedImages } from './asset-cache';
 import React, { useState, useLayoutEffect, type RefObject } from 'react';
 import { CANVAS_MOVED_EVENT } from '../comments/frame-geometry';
@@ -332,14 +333,30 @@ export function usePhoto(
         if (url) return { level, cacheKey, url, row };
       }
     };
-    const reuse = () => {
-      if (photo) return false;
-      for (const candidate of row.levels) {
+    const reuse = (improveCover = false) => {
+      if (photo && !improveCover) return false;
+      // A parked canvas may still point to its tiny return thumbnail even
+      // though its former full-resolution projection is still decoded.
+      // Use the sharper cache hit before waking a story outside atlas range.
+      const cover = photo && decoded.peek(photo.cacheKey);
+      const candidate = sharperDecodedTier(
+        row.levels,
+        (key) => decoded.peek(key),
+        photo &&
+          cover && {
+            level: photo.level,
+            naturalWidth: cover.naturalWidth,
+          },
+      );
+      if (candidate) {
         const url = decoded.acquire(candidate.key);
-        if (!url) continue;
-        photo = { level: candidate, url, row, cacheKey: candidate.key };
-        return true;
+        if (url) {
+          if (photo) decoded.release(photo.cacheKey);
+          photo = { level: candidate, url, row, cacheKey: candidate.key };
+          return true;
+        }
       }
+      if (photo) return false;
       photo = compact();
       return !!photo;
     };
@@ -417,7 +434,7 @@ export function usePhoto(
       if (!level) {
         // A return at a closer zoom can still use a previously decoded
         // smaller projection as a temporary inert cover. Never fetch it.
-        reuse();
+        reuse(true);
         if (hitsOnly && !photo) return;
         const point = zoomPoints.get(root);
         wakeWithCover(

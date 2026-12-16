@@ -533,7 +533,6 @@ const CollectionItem = memo(function CollectionItem({
 }: CollectionItemProps) {
   const titles = storyFrameTitles(item.storyId);
   const title = titles.full;
-  const [pendingPoint, setPendingPoint] = useState(false);
   const openCount = threads?.filter((thread) => thread.status === 'open').length ?? 0;
   const ref = useRef<HTMLDivElement>(null);
   // The width the width handle is showing while it is dragged or stepped.
@@ -592,6 +591,20 @@ const CollectionItem = memo(function CollectionItem({
           el.closest('[data-status]')?.querySelector('[data-colab-photo]') &&
           !el.closest('[data-colab-canvas]')?.matches('[data-panning],[data-space],[data-interacting]')
         ) {
+          if (event.detail === 2 && !event.shiftKey) {
+            const draft = new CustomEvent('colab-image-draft', {
+              cancelable: true,
+              detail: { x: event.clientX, y: event.clientY },
+            });
+            if (
+              el.closest('[data-status]')?.querySelector('[data-colab-comment-layer]')?.dispatchEvent(draft) === false
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+              commentActions.current?.pressPreview?.(item.id, false, true, true);
+              return;
+            }
+          }
           commentActions.current?.pressPreview?.(item.id, event.shiftKey, event.detail === 2 && !event.shiftKey);
           return;
         }
@@ -631,8 +644,8 @@ const CollectionItem = memo(function CollectionItem({
         globals={globals}
         hold={frame.pending}
         inspecting={inspecting}
-        requireReal={pendingPoint || openCount > 0 || !!openThread || moving || !!draft}
-        activeComment={pendingPoint || !!openThread || !!draft || moving}
+        requireReal={openCount > 0 || !!openThread || moving || !!draft}
+        activeComment={!!openThread || !!draft || moving}
         parkOverview={parked && !!document.querySelector('meta[name="colab-fit"]')}
         overlay={(frame) => (
           <FrameComments
@@ -642,7 +655,6 @@ const CollectionItem = memo(function CollectionItem({
             parked={parked}
             still={frame.still}
             renderKey={frame.renderKey}
-            onPendingPoint={setPendingPoint}
             iframe={parked ? null : frame.iframe}
             status={frame.status}
             live={live}
@@ -1623,13 +1635,15 @@ function LoadedPage({
   commentActions.current = {
     ...threadState,
     openThread: threadState.jump,
-    pressPreview: (id, toggle, inspect) => {
+    pressPreview: (id, toggle, inspect, frozen) => {
       actions.current?.select(id, toggle);
       if (inspect) {
-        setLive((current) => (current[id] ? current : { ...current, [id]: true }));
+        if (!frozen) setLive((current) => (current[id] ? current : { ...current, [id]: true }));
         setInspection(id);
         setAnnouncement(
-          'Live inspection. Click a highlighted element to comment. Escape returns control to the story.',
+          frozen
+            ? 'Comment draft. Start typing to take a note.'
+            : 'Live inspection. Click a highlighted element to comment. Escape returns control to the story.',
         );
       }
     },

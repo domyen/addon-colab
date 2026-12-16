@@ -83,7 +83,7 @@ export type FrameCommentActions = Pick<
   revealed: (n: number, target?: { pin: Rect; element: Rect }) => void;
   /** A pin was pressed: open its thread (in the sidebar). */
   openThread: (threadId: string) => void;
-  pressPreview?: (id: string, toggle: boolean, inspect: boolean) => void;
+  pressPreview?: (id: string, toggle: boolean, inspect: boolean, frozen?: boolean) => void;
   exitInspection?: () => void;
 };
 
@@ -102,7 +102,6 @@ export interface FrameCommentsProps {
   parked?: boolean;
   still?: boolean;
   renderKey?: string;
-  onPendingPoint?: (pending: boolean) => void;
   /** This frame's threads (open and resolved). */
   threads: readonly Thread[] | undefined;
   mode: boolean;
@@ -469,7 +468,6 @@ export const FrameComments = memo(function FrameComments({
   parked = false,
   still = false,
   renderKey,
-  onPendingPoint,
   threads,
   mode,
   inspection,
@@ -496,10 +494,10 @@ export const FrameComments = memo(function FrameComments({
   // Every pin, measured after each render (the story or the frame may have moved).
   useLayoutEffect(() => {
     // Keep focused pin state while hidden, without resolving or reporting targets.
-    if (!layer || parked || still) return;
+    if (!layer || parked) return;
     const size = { width: layer.clientWidth, height: layer.clientHeight };
     const placed: { id: string; placement: Placement }[] = [];
-    if (ready) {
+    if (ready && !still) {
       for (const thread of shown) {
         if (thread.anchor.type === 'collection') continue;
         const placement = placeAnchor(thread.anchor, iframe, layer);
@@ -514,10 +512,14 @@ export const FrameComments = memo(function FrameComments({
           if (root) actions.current?.fillTarget(thread.id, identityFacts(placement.element, root));
         }
       }
-      if (draft) {
-        const placement = placeAnchor(draft.anchor, iframe, layer);
-        if (placement) placed.push({ id: DRAFT_PIN, placement });
-      }
+    }
+    if (draft) {
+      const placement: Placement | null = draft.imagePoint
+        ? { point: { x: draft.imagePoint.x * size.width, y: draft.imagePoint.y * size.height }, state: 'attached' }
+        : ready && !still
+          ? placeAnchor(draft.anchor, iframe, layer)
+          : null;
+      if (placement) placed.push({ id: DRAFT_PIN, placement });
     }
     const stacks = stackIndexes(placed.map(({ id, placement }) => ({ id, point: placement.point })));
     const next = placed.map(({ id, placement }) => {
@@ -543,7 +545,7 @@ export const FrameComments = memo(function FrameComments({
   void tick;
 
   // A new draft opens its composer.
-  const draftAnchor = draft?.anchor;
+  const draftAnchor = draft?.initialAnchor ?? draft?.anchor;
   useEffect(() => {
     if (draftAnchor) setComposerOpen(true);
   }, [draftAnchor]);
@@ -750,28 +752,46 @@ export const FrameComments = memo(function FrameComments({
     return () => life.abort();
   }, [inspection, ready, iframe, parked, still, itemId, actions, live, layer]);
 
-  // A frozen image contains no trusted DOM target. Store only the first
-  // intentional point and use the existing story-coordinate draft mechanism
-  // after a matching document is ready. Never replay a click.
+  // An image is only enough to choose a position. Start writing there immediately;
+  // only the exact, real story document can turn that draft into an element anchor.
   const pending = useRef<{
     renderKey: string;
-    itemId: string;
-    storyId: string;
     width: number;
     height: number;
-    u: number;
-    v: number;
-    live: boolean;
-    cancel: () => void;
+    anchor: Draft['anchor'];
+    point: Point;
   } | null>(null);
-  const cancelPoint = useCallback(() => {
-    const point = pending.current;
-    if (!point) return;
-    pending.current = null;
-    point.cancel();
-    onPendingPoint?.(false);
-  }, [onPendingPoint]);
-  useLayoutEffect(() => () => cancelPoint(), [cancelPoint]);
+  const beginImageDraft = useCallback(
+    (point: Point) => {
+      const act = actions.current;
+      if (!layer || !still || !renderKey || !act || parked || pending.current || act.draft || openId) return false;
+      if (layer.closest('[data-space],[data-panning],[data-selecting],[data-interacting]')) return false;
+      const rect = layer.getBoundingClientRect();
+      const x = (point.x - rect.left) / rect.width;
+      const y = (point.y - rect.top) / rect.height;
+      if (!(x >= 0 && x < 1 && y >= 0 && y < 1)) return false;
+      const width = layer.clientWidth,
+        height = layer.clientHeight;
+      const anchor = {
+        type: 'story' as const,
+        itemId,
+        storyId,
+        ...storyOffset({ x: x * width, y: y * height }, { x: 0, y: 0 }),
+      };
+      if (!act.startDraft(anchor, storyName, undefined, { x, y })) return false;
+      pending.current = { anchor, point: { x, y }, renderKey, width, height };
+      return true;
+    },
+    [actions, layer, still, renderKey, parked, openId, itemId, storyId, storyName],
+  );
+  useLayoutEffect(() => {
+    if (!layer || !inspection) return;
+    const pick = (event: Event) => {
+      if (beginImageDraft((event as CustomEvent<Point>).detail)) event.preventDefault();
+    };
+    layer.addEventListener('colab-image-draft', pick);
+    return () => layer.removeEventListener('colab-image-draft', pick);
+  }, [layer, inspection, beginImageDraft]);
   useLayoutEffect(() => {
     const point = pending.current;
     if (!point) return;
@@ -779,24 +799,23 @@ export const FrameComments = memo(function FrameComments({
       !layer ||
       parked ||
       !mode ||
-      point.live !== live ||
-      point.itemId !== itemId ||
-      point.storyId !== storyId ||
+      draft?.anchor !== point.anchor ||
       point.renderKey !== renderKey ||
       point.width !== layer.clientWidth ||
-      point.height !== layer.clientHeight ||
-      actions.current?.draft ||
-      openId ||
-      (!still && !ready)
+      point.height !== layer.clientHeight
     ) {
-      cancelPoint();
+      pending.current = null;
       return;
     }
-    if (!ready || !iframe) return;
-    cancelPoint();
+    if (!ready || !iframe || still) {
+      if (status.kind === 'error' || status.kind === 'missing') pending.current = null;
+      return;
+    }
+    pending.current = null;
     const doc = storyDocument(iframe);
     const win = doc?.defaultView;
     if (
+      live ||
       !doc ||
       !win ||
       !iframe.isConnected ||
@@ -807,12 +826,26 @@ export const FrameComments = memo(function FrameComments({
       win.scrollX ||
       win.scrollY ||
       !storyRoot(doc)?.hasChildNodes() ||
-      !doc.body.classList.contains('sb-show-main')
+      !storyRendered(doc)
     )
       return;
-    const { scroll } = measureFrame(iframe, layer);
-    const offset = storyOffset({ x: point.u * point.width, y: point.v * point.height }, scroll);
-    actions.current?.startDraft({ type: 'story', itemId, storyId, ...offset }, storyName);
+    const box = layer.getBoundingClientRect();
+    const hit = hitStory(
+      iframe,
+      layer,
+      { x: box.left + point.point.x * box.width, y: box.top + point.point.y * box.height },
+      { exact: false },
+    );
+    if (!hit?.element) return;
+    const facts = storyFacts(storyId);
+    const target = describeElement(hit.element, hit.root, facts ?? { storyId, title: storyId, importPath: 'unknown' });
+    const anchor = { type: 'element' as const, itemId, target };
+    actions.current?.updateDraftAnchor(point.anchor, anchor);
+    if (!facts) {
+      void loadStoryFacts(storyId).then((loaded) => {
+        if (loaded) actions.current?.updateDraftAnchor(anchor, { ...anchor, target: { ...target, ...loaded } });
+      });
+    }
   });
 
   // Leaving comment mode, or the frame going away, drops the highlight.
@@ -871,56 +904,12 @@ export const FrameComments = memo(function FrameComments({
   const onClick = (event: React.MouseEvent) => {
     // A click from the keyboard (Enter/Space on the surface, detail 0) is handled on key down.
     if (!mode || event.button !== 0 || event.detail === 0 || !onSurface(event)) return;
+    // The second event of a double click never dismisses the draft that the first opened.
+    if (event.detail === 2 && draft?.imagePoint) return;
     if (still) {
       event.preventDefault();
       event.stopPropagation();
-      if (
-        !layer ||
-        !renderKey ||
-        !onPendingPoint ||
-        pending.current ||
-        actions.current?.draft ||
-        openId ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey ||
-        layer.closest('[data-space],[data-panning],[data-selecting],[data-interacting]')
-      )
-        return;
-      const rect = layer.getBoundingClientRect();
-      const u = (event.clientX - rect.left) / rect.width,
-        v = (event.clientY - rect.top) / rect.height;
-      if (!(u >= 0 && u < 1 && v >= 0 && v < 1)) return;
-      const life = new AbortController();
-      const options = { capture: true, signal: life.signal };
-      const escape = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') cancelPoint();
-      };
-      const outside = (e: PointerEvent) => {
-        if (e.button === 0 && !layer.contains(e.target as Node) && !layer.closest('[data-space],[data-panning]'))
-          cancelPoint();
-      };
-      const timeout = window.setTimeout(cancelPoint, 20000);
-      life.signal.addEventListener('abort', () => window.clearTimeout(timeout), { once: true });
-      window.addEventListener('keydown', escape, options);
-      window.addEventListener('pointerdown', outside, options);
-      layer.closest('[data-colab-kept]')?.addEventListener('colab-before-park', cancelPoint, options);
-      if (window.frameElement?.id === 'storybook-preview-iframe') {
-        window.parent.addEventListener('keydown', escape, options);
-        window.parent.addEventListener('pointerdown', outside, options);
-      }
-      pending.current = {
-        renderKey,
-        itemId,
-        storyId,
-        width: layer.clientWidth,
-        height: layer.clientHeight,
-        u,
-        v,
-        live,
-        cancel: () => life.abort(),
-      };
-      onPendingPoint(true);
+      if (!event.ctrlKey && !event.metaKey && !event.shiftKey) beginImageDraft({ x: event.clientX, y: event.clientY });
       return;
     }
     if (!ready) return;

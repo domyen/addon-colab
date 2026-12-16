@@ -22,6 +22,10 @@ import { isCollectionParked } from '../parked';
 export interface Draft {
   agent?: boolean;
   anchor: Exclude<Anchor, { type: 'collection' }>;
+  /** Stable identity even when the exact DOM can enrich the anchor later. */
+  initialAnchor?: Draft['anchor'];
+  /** Normalized point on a frozen image. Keeps the draft pin steady during hydration. */
+  imagePoint?: { x: number; y: number };
   /** What it is about, in a few words: `button “Delete” in Rows › Keyed`. */
   label: string;
   /** Typed so far. */
@@ -112,14 +116,14 @@ export function useThreads({ collection, channel, onError, readOnly = false }: U
    * call is refused and the draft is nudged (`nudges`) so its composer comes back instead.
    */
   const startDraft = useCallback(
-    (anchor: Draft['anchor'], label: string, caption?: string) => {
+    (anchor: Draft['anchor'], label: string, caption?: string, imagePoint?: Draft['imagePoint']) => {
       if (caption && (readOnly || draftRef.current)) return false;
       if (draftRef.current?.text.trim()) {
         nudgeDraft();
         return false;
       }
       setOpenId(null);
-      setDraft({ anchor, label, text: caption ?? '', agent: !!caption });
+      setDraft({ anchor, initialAnchor: anchor, imagePoint, label, text: caption ?? '', agent: !!caption });
       return true;
     },
     [nudgeDraft, readOnly],
@@ -148,7 +152,9 @@ export function useThreads({ collection, channel, onError, readOnly = false }: U
           thread: { author: current.agent ? 'agent' : 'user', body: body.trim(), anchor: current.anchor },
         });
         setPending((list) => [...list, thread]);
-        setDraft((now) => (now?.anchor === current.anchor ? null : now));
+        setDraft((now) =>
+          (now?.initialAnchor ?? now?.anchor) === (current.initialAnchor ?? current.anchor) ? null : now,
+        );
         return true;
       } catch (error) {
         onError(`Couldn't save the comment: ${describe(error)}`);
