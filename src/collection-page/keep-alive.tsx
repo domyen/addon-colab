@@ -16,6 +16,7 @@ interface Host {
   root: Root;
   page?: React.ReactElement;
   slot?: Slot;
+  protected?: boolean;
   release?: () => void;
 }
 
@@ -45,8 +46,21 @@ interface Slot {
 }
 export const TourSlot = React.createContext<Slot | undefined>(undefined);
 
+// Only the current canvas and one ordinary return slot may hold
+// frozen frames. An open Live document belongs to the user.
+export const LiveOnly = React.createContext(false);
+function protect(host: Host) {
+  return (
+    !!document.querySelector('meta[name="colab-park-live"]') &&
+    !!host.container.querySelector('[data-story-frame-live], [data-colab-draft]')
+  );
+}
 function render(host: Host) {
-  host.root.render(<TourSlot.Provider value={host.slot}>{host.page}</TourSlot.Provider>);
+  host.root.render(
+    <LiveOnly.Provider value={!!host.protected}>
+      <TourSlot.Provider value={host.slot}>{host.page}</TourSlot.Provider>
+    </LiveOnly.Provider>,
+  );
 }
 function release(host: Host) {
   host.release?.();
@@ -62,7 +76,7 @@ function reserve(key: string, host: Host, slot: Slot) {
     if (host.slot !== slot) return;
     release(host);
     if (hosts().get(key) !== host) return;
-    if (!host.container.hasAttribute(PARKED_ATTRIBUTE)) {
+    if (!host.container.hasAttribute(PARKED_ATTRIBUTE) || protect(host)) {
       render(host);
       return;
     }
@@ -129,6 +143,15 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
   const resume = current?.container.hasAttribute(PARKED_ATTRIBUTE);
   pages.delete(key);
   for (const other of pages.values()) {
+    if (protect(other)) {
+      hide(other);
+      if (!other.protected) {
+        other.protected = true;
+        release(other);
+        render(other);
+      }
+      continue;
+    }
     // Keep at most one fully settled, image-backed overview. No active
     // playback, pending stories or unbounded hidden document set.
     if (
@@ -163,8 +186,8 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
     current = { container, root: createRoot(container) };
   }
   pages.set(key, current);
-  while (pages.size > limit) {
-    const [oldest, evicted] = pages.entries().next().value!;
+  const inactive = [...pages].filter(([, host]) => host !== current && !protect(host));
+  for (const [oldest, evicted] of inactive.slice(0, Math.max(0, inactive.length + 1 - limit))) {
     pages.delete(oldest);
     release(evicted);
     // Storybook is in a React layout effect. Unmount the discarded root outside that commit.
@@ -173,6 +196,7 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
       evicted.container.remove();
     });
   }
+  current.protected = false;
   const { container } = current;
   container.removeAttribute(PARKED_ATTRIBUTE);
   container.removeAttribute('inert');

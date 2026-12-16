@@ -25,7 +25,7 @@ import { type LoadHandle, type LoadQueue, storyFrameQueue } from './load-queue';
 import { rememberPlaybackScroll } from './playback-scroll';
 import { openPausedFrame } from './paused-frame';
 import { PhotoLayer, usePhoto } from './atlas';
-import { TourSlot } from '../keep-alive';
+import { TourSlot, LiveOnly } from '../keep-alive';
 import { useNearViewport } from './use-near-viewport';
 import { listenToStory } from '../canvas/frame-input';
 import { forwardZoomWheel } from './zoom-wheel';
@@ -177,6 +177,7 @@ export function StoryFrame({
   const [iframeElement, setIframeElement] = useState<HTMLIFrameElement | null>(null);
   const handleRef = useRef<LoadHandle | null>(null);
   const slot = React.useContext(TourSlot);
+  const liveOnly = React.useContext(LiveOnly);
   const classic = useNearViewport(rootRef, !!slot);
   const [load, setLoad] = useState<{ key: string; status: FrameStatus }>({ key: '', status: { kind: 'idle' } });
   const [measured, setMeasured] = useState<number | undefined>(undefined);
@@ -267,11 +268,13 @@ export function StoryFrame({
     width,
     height ?? measured,
     !!selected || requireReal || !!inspecting || touring,
-    !slot && !hold && !fit && !live && !boot,
+    !liveOnly && !slot && !hold && !fit && !live && !boot,
   );
-  const near = slot
-    ? !live && slot.itemId === itemId && slot.storyId === storyId
-    : (classic && (!parkOverview || readyForTour || live) && (!photo || photo.wake)) || touring || keep;
+  const near = liveOnly
+    ? live && load.key === key && load.status.kind === 'ready'
+    : slot
+      ? !live && slot.itemId === itemId && slot.storyId === storyId
+      : (classic && (!parkOverview || readyForTour || live) && (!photo || photo.wake)) || touring || keep;
   const failed = load.key === key && (load.status.kind === 'error' || load.status.kind === 'missing');
   const status: FrameStatus = !near
     ? { kind: 'idle' }

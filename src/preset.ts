@@ -1,3 +1,4 @@
+import { PARK_LIVE_SCRIPT } from './collection-page/frame/park-live';
 // Node-side preset: collection storage over Storybook's server channel. The MCP endpoint is added here too.
 import { fileURLToPath } from 'node:url';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -114,11 +115,15 @@ export async function viteFinal<C extends { plugins?: unknown[] }>(config: C, op
   };
 }
 
+export function parkLiveEnabled(o: Pick<Options, 'host' | 'port' | 'configType'>) {
+  return process.env.COLAB_PARK_LIVE === '1' && o.configType === 'DEVELOPMENT' && o.host === '127.0.0.1' && !!o.port;
+}
+
 // Paused story frames stop JavaScript animations too, including loops that hold the browser's timer
 // functions from before Storybook's freezer replaced them. Must run before any module, so it goes
 // first in the preview's <head>. See src/paused-timers.ts.
 export const previewHead = (head = '', options?: Options & ColabAddonOptions) =>
-  `${PAUSED_TIMERS_SCRIPT}\n${options && guidanceEnabled(options) ? '<meta name="colab-guidance">' : ''}${options && enabled(options) ? '<meta name="colab-fit">' : ''}${head}`;
+  `${PAUSED_TIMERS_SCRIPT}\n${options && guidanceEnabled(options) ? '<meta name="colab-guidance">' : ''}${options && enabled(options) ? '<meta name="colab-fit">' : ''}${options && parkLiveEnabled(options) ? PARK_LIVE_SCRIPT + '<meta name="colab-park-live">' : ''}${head}`;
 
 export const managerEntries = (entries: string[], options: Options) =>
   guidanceEnabled(options) ? [...entries, fileURLToPath(new URL('./guide-manager.js', import.meta.url))] : entries;
