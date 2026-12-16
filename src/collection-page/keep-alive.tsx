@@ -7,6 +7,10 @@ import React, { useLayoutEffect } from 'react';
 import { flushSync } from 'react-dom';
 import { type Root, createRoot } from 'react-dom/client';
 
+import { SET_CURRENT_STORY, STORY_MISSING } from 'storybook/internal/core-events';
+
+import { collectionStoryId } from '../collection-entry';
+import type { ChannelLike } from '../channel';
 import { setCollectionParked } from './parked';
 
 export const PARKED_ATTRIBUTE = 'data-colab-parked';
@@ -27,12 +31,82 @@ function hosts() {
   return ((globalThis as Store)[HOSTS] ??= new Map<string, Host>());
 }
 
+// Storybook tears down the old decorator before the new root commits. Bridge
+// only a known local collection-to-collection transition, not story/docs or cold loads.
+interface Handoff {
+  from: Host;
+  target: string;
+  stop: () => void;
+  reveal?: () => void;
+  dispose?: () => void;
+}
+const HANDOFF = Symbol.for('storybook-addon-colab/collection-handoff');
+interface HandoffState {
+  installed?: boolean;
+  nextStory?: string;
+  cover?: Handoff;
+}
+function handoffState(): HandoffState {
+  return ((globalThis as { [HANDOFF]?: HandoffState })[HANDOFF] ??= {});
+}
+
+export function installCollectionHandoff(channel: ChannelLike): void {
+  const state = handoffState();
+  // Manager preview only. Child frames do not receive the manager’s outer selection request.
+  if (state.installed || typeof window === 'undefined' || window.frameElement?.id !== 'storybook-preview-iframe')
+    return;
+  state.installed = true;
+  channel.on(SET_CURRENT_STORY, (selection: { storyId?: string; viewMode?: string } | undefined) => {
+    if (selection?.storyId === state.nextStory && selection?.viewMode === 'story') return;
+    state.nextStory =
+      selection?.viewMode === 'story' && /^colab-collection-[a-z0-9-]+--collection$/.test(selection.storyId ?? '')
+        ? selection.storyId
+        : undefined;
+    state.cover?.stop();
+  });
+  channel.on(STORY_MISSING, (id: unknown) => {
+    if (id === state.cover?.target) state.cover?.stop();
+  });
+}
+
+function keepPaint(from: Host, target: string) {
+  const state = handoffState();
+  state.cover?.stop();
+  const { container } = from;
+  const shield = document.createElement('div');
+  shield.setAttribute('aria-hidden', 'true');
+  Object.assign(shield.style, { position: 'fixed', inset: '0', zIndex: '2147483647' });
+  document.body.appendChild(shield);
+  container.dataset.colabHandoff = '';
+  container.style.visibility = '';
+  container.style.position = 'relative';
+  container.style.zIndex = '2147483646';
+  const task: Handoff = {
+    from,
+    target,
+    stop: () => {
+      if (state.cover !== task) return;
+      state.cover = undefined;
+      clearTimeout(timer);
+      delete container.dataset.colabHandoff;
+      container.style.position = '';
+      container.style.zIndex = '';
+      container.style.visibility = 'hidden';
+      shield.remove();
+      task.reveal?.();
+      task.dispose?.();
+    },
+  };
+  const timer = setTimeout(task.stop, 140);
+  state.cover = task;
+}
+
 function hide({ container }: Host) {
   if (!container.hasAttribute(PARKED_ATTRIBUTE)) container.dispatchEvent(new Event('colab-before-park'));
   container.setAttribute(PARKED_ATTRIBUTE, '');
   container.setAttribute('inert', '');
   container.setAttribute('aria-hidden', 'true');
-  container.style.visibility = 'hidden';
+  if (!container.hasAttribute('data-colab-handoff')) container.style.visibility = 'hidden';
   container.style.pointerEvents = 'none';
 }
 
@@ -138,6 +212,8 @@ function prepare(owner: Host, e: Event) {
 
 /** The newest entry is last. The previous page stays subscribed to file changes. */
 export function showKeptPage(key: string, page: React.ReactElement, limit = 1): void {
+  const transition = handoffState();
+  const cover = transition.cover;
   const pages = hosts();
   let current = pages.get(key);
   const resume = current?.container.hasAttribute(PARKED_ATTRIBUTE);
@@ -189,19 +265,48 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
     pages.delete(oldest);
     release(evicted);
     // Storybook is in a React layout effect. Unmount the discarded root outside that commit.
-    queueMicrotask(() => {
-      evicted.root.unmount();
-      evicted.container.remove();
-    });
+    const dispose = () =>
+      queueMicrotask(() => {
+        evicted.root.unmount();
+        evicted.container.remove();
+      });
+    if (cover?.from === evicted) cover.dispose = dispose;
+    else dispose();
   }
   current.protected = false;
   const { container } = current;
   container.removeAttribute(PARKED_ATTRIBUTE);
-  container.removeAttribute('inert');
-  container.removeAttribute('aria-hidden');
-  container.style.visibility = '';
-  container.style.pointerEvents = '';
-  setCollectionParked(false, { key, notify: !!resume });
+  const activate = () => {
+    container.removeAttribute('inert');
+    container.removeAttribute('aria-hidden');
+    container.style.visibility = '';
+    container.style.pointerEvents = '';
+    setCollectionParked(false, { key, notify: !!resume });
+  };
+  const handoff = cover?.target === collectionStoryId(key) ? cover : undefined;
+  if (handoff && !handoff.reveal) {
+    container.setAttribute('inert', '');
+    container.setAttribute('aria-hidden', 'true');
+    const observer = new MutationObserver(() => {
+      const shell = container.querySelector(
+        '[data-colab-collection-state]:not([data-colab-collection-state="loading"])',
+      );
+      if (shell) handoff.stop();
+    });
+    handoff.reveal = () => {
+      observer.disconnect();
+      if (transition.nextStory === handoff.target) activate();
+      else hide(current);
+    };
+    observer.observe(container, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-colab-collection-state'],
+    });
+    if (container.querySelector('[data-colab-collection-state]:not([data-colab-collection-state="loading"])'))
+      handoff.stop();
+  } else if (!handoff) activate();
   current.page = page;
   if (current.slot && resume) {
     // Keep the reserved frame through the focus commit. Normal viewport
@@ -230,6 +335,14 @@ export function parkKeptPage(key: string): void {
   const current = hosts().get(key);
   if (!current || current.container.hasAttribute(PARKED_ATTRIBUTE)) return;
   hide(current);
+  const { nextStory } = handoffState();
+  if (
+    nextStory &&
+    nextStory !== collectionStoryId(key) &&
+    document.querySelector('meta[name="colab-fit"]') &&
+    current.container.querySelector('[data-colab-collection-state="ready"]')
+  )
+    keepPaint(current, nextStory);
   setCollectionParked(true, { key });
 }
 
