@@ -19,6 +19,8 @@ export interface ColabAddonOptions {
   collectionDir?: string;
   /** Dev only. Public frozen renders approved by this project. */
   overview?: OverviewProvider;
+  /** Dev only. Scan the collection document with axe and leave nested stories to their own checks. */
+  collectionA11y?: 'document';
   /**
    * Whether a static build (`storybook build`) includes the collections, read-only. Default `true`;
    * `false` leaves them out. The dev server always has them.

@@ -310,6 +310,23 @@ describe('collection entries in a static build', () => {
     expect(await presets().stories([], { configType: 'DEVELOPMENT' })).toHaveLength(1);
   });
 
+  it('scopes recursive axe checks only on explicitly configured dev collections', async () => {
+    const plugin = collectionEntryPresets(() => dir);
+    for (const configType of ['DEVELOPMENT', 'PRODUCTION'] as const) {
+      const { plugins } = await plugin.viteFinal(
+        { plugins: [] as unknown[] },
+        { configType, collectionA11y: 'document' },
+      );
+      const { transform } = plugins[0] as { transform: (code: string, id: string) => { code: string } };
+      const { code } = transform('{}', join(dir, 'board.json'));
+      const url = `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+      const mod = await import(/* @vite-ignore */ url);
+      expect(mod.default.parameters.a11y).toEqual(
+        configType === 'DEVELOPMENT' ? { options: { iframes: false } } : undefined,
+      );
+    }
+  });
+
   it('publishes valid collections by default and leaves invalid files out', async () => {
     const file = await write(
       'board.json',

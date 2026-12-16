@@ -189,7 +189,7 @@ export function readPublishedCollection(fileName: string): CollectionFile | unde
  * `published` (a static build) carries the collection itself, so the page shows it read-only, and turns
  * off Chromatic snapshots: a collection page is a view of other stories, which are snapshotted already.
  */
-export function collectionCsfStub(fileId: string, published?: CollectionFile): string {
+export function collectionCsfStub(fileId: string, published?: CollectionFile, collectionA11y?: 'document'): string {
   const meta = {
     id: collectionMetaId(fileId),
     title: COLLECTION_TITLE,
@@ -200,6 +200,9 @@ export function collectionCsfStub(fileId: string, published?: CollectionFile): s
       // (`src/manager/layout.ts`); this also hides these two panels if a project replaces that.
       controls: { disable: true },
       actions: { disable: true },
+      // A recursive axe run can wait on frozen children during afterEach.
+      // Leaving a pending story forces Storybook to reload the entire preview.
+      ...(collectionA11y === 'document' && !published && { a11y: { options: { iframes: false } } }),
       ...(published && { [COLLECTION_PUBLISHED_PARAMETER]: published, chromatic: { disableSnapshot: true } }),
     },
   };
@@ -279,7 +282,11 @@ export function withoutCollectionImporters(code: string, options: StoriesModuleC
  */
 export function collectionVitePlugin(
   dir: string,
-  { cwd = process.cwd(), publish = false }: { cwd?: string; publish?: boolean } = {},
+  {
+    cwd = process.cwd(),
+    publish = false,
+    collectionA11y,
+  }: { cwd?: string; publish?: boolean; collectionA11y?: 'document' } = {},
 ): Plugin {
   const pattern = collectionFilePattern(dir);
   const isCollectionFile = (id: string) => pattern.test(id.split('?')[0] ?? id);
@@ -336,7 +343,7 @@ export function collectionVitePlugin(
       if (!isCollectionFile(id)) return null;
       const fileName = id.split('?')[0] ?? id;
       const published = publish ? readPublishedCollection(fileName) : undefined;
-      return { code: collectionCsfStub(collectionFileId(fileName), published), map: null };
+      return { code: collectionCsfStub(collectionFileId(fileName), published, collectionA11y), map: null };
     },
     // Store writes must not re-import the module (that would remount the page), and a deleted file
     // must not reload the preview. Storybook's own index watcher still updates the sidebar when a
@@ -404,7 +411,7 @@ export function sortCollectionsFirst<G>(generator: G): G {
 }
 
 /** Preset options these hooks read. */
-type CollectionPresetOptions = { configType?: 'DEVELOPMENT' | 'PRODUCTION' };
+type CollectionPresetOptions = { configType?: 'DEVELOPMENT' | 'PRODUCTION'; collectionA11y?: 'document' };
 
 /**
  * The preset hooks for collection entries, given how the preset finds the collection directory and
@@ -440,7 +447,10 @@ export function collectionEntryPresets<O extends CollectionPresetOptions>(
       ...config,
       plugins: [
         ...(config.plugins ?? []),
-        collectionVitePlugin(dirFor(options), { publish: modeFor(options) === 'published' }),
+        collectionVitePlugin(dirFor(options), {
+          publish: modeFor(options) === 'published',
+          collectionA11y: modeFor(options) === 'dev' ? options.collectionA11y : undefined,
+        }),
       ],
     }),
   };
