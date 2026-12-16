@@ -4,6 +4,7 @@ import { stripWindow, type NativeStrip } from './strip-window';
 import { sharperDecodedTier } from './photo-density';
 import { AssetCache, DecodedImages } from './asset-cache';
 import React, { useState, useLayoutEffect, type RefObject } from 'react';
+import { flushSync } from 'react-dom';
 import { CANVAS_MOVED_EVENT } from '../comments/frame-geometry';
 type Level = { key: string; bucket: number; cols: number; rows: number; zoom: number; dx: number; dy: number };
 type NativeBand = Omit<Level, 'key'> & { strips: NativeStrip[] };
@@ -339,7 +340,14 @@ function queueLeadingPreview(root: Element) {
 function observe(root: Element) {
   let entry = observers.get(root);
   if (!entry) {
-    const observer = new MutationObserver(schedule);
+    const observer = new MutationObserver((records) => {
+      // A retained canvas may still display compact covers. Commit decoded
+      // hits before the handoff samples it, without starting new work.
+      if (records.some((r) => r.attributeName === 'data-colab-incoming') && root.closest('[data-colab-incoming]')) {
+        flushSync(() => restoreDecoded(root));
+      }
+      schedule();
+    });
     observer.observe(root, {
       attributes: true,
       attributeFilter: ['data-selected', 'data-colab-tour-mode', 'data-colab-position'],
@@ -374,13 +382,14 @@ function observe(root: Element) {
 function reconcile() {
   for (const fn of updates.keys()) fn();
 }
+function restoreDecoded(canvas: Element) {
+  for (const [sync, root] of updates) if (root === canvas) sync(true);
+}
 function moved(this: Element) {
   // Children mount before the parent's initial Fit transform. Pick up
   // decoded hits now inside that layout commit, before the first paint.
   // The optional small preview lane samples separately from this paint.
-  if (this.closest('[data-colab-incoming]')) {
-    for (const [sync, root] of updates) if (root === this) sync(true);
-  }
+  if (this.closest('[data-colab-incoming]')) restoreDecoded(this);
   requests.hold(reconcile);
   work.hold(() => {});
   queueLeadingPreview(this);

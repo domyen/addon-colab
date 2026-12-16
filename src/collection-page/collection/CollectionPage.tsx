@@ -27,7 +27,7 @@
  * stories" in any frame's menu), else `STORY_WIDTH`. A frame loads with the matching viewport global
  * in its URL, so only frames whose viewport changes reload.
  *
- * Pins are shown by default. Double-click a paused preview or press I on its title to play and inspect it.
+ * Pins are shown by default. Double-click a paused preview to comment, or press I on its title for Live inspection.
  * On, the thread sidebar on the right (`ThreadSidebar`) is shown and a press on any story starts a
  * thread on the element under the pointer, or on the story as a whole; off, both go (the sidebar's
  * close button does the same). Each frame shows its open threads as pins and their count in its
@@ -642,16 +642,16 @@ const CollectionItem = memo(function CollectionItem({
               cancelable: true,
               detail: { x: event.clientX, y: event.clientY },
             });
-            if (
-              el.closest('[data-status]')?.querySelector('[data-colab-comment-layer]')?.dispatchEvent(draft) === false
-            ) {
-              event.preventDefault();
-              event.stopPropagation();
+            // A photo double-click is only a comment request. A rejected point
+            // (including a second draft) must never fall through to Live inspection.
+            event.preventDefault();
+            event.stopPropagation();
+            const layer = el.closest('[data-status]')?.querySelector('[data-colab-comment-layer]');
+            if (layer?.dispatchEvent(draft) === false)
               commentActions.current?.pressPreview?.(item.id, false, true, true);
-              return;
-            }
+            return;
           }
-          commentActions.current?.pressPreview?.(item.id, event.shiftKey, event.detail === 2 && !event.shiftKey);
+          commentActions.current?.pressPreview?.(item.id, event.shiftKey, false);
           return;
         }
         if (

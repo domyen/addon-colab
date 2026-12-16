@@ -109,8 +109,6 @@ function visibleDestination(shell: Element) {
   if (!canvas) return false;
   const clip = canvas.getBoundingClientRect();
   const visible = (el: Element) => el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true;
-  let measured = false;
-  let waiting = false;
   for (const body of canvas.querySelectorAll('[data-colab-paint] [data-status]')) {
     const frame = body.closest('[data-colab-paint]')!;
     const b = body.getBoundingClientRect();
@@ -119,16 +117,16 @@ function visibleDestination(shell: Element) {
       Math.min(b.bottom, clip.bottom) <= Math.max(b.top, clip.top)
     )
       continue;
-    if (frame.matches('[data-colab-paint="error"]')) return true;
+    if (frame.matches('[data-colab-paint="error"]') && visible(body)) return true;
     if (frame.matches('[data-colab-paint="ready"]')) {
       const image = body.querySelector<HTMLImageElement>('img[data-colab-photo]');
-      const story = body.querySelector('iframe[data-story-frame-open]');
+      const story = body.matches('[data-status="ready"]') && body.querySelector('iframe[data-story-frame-iframe]');
       if ((image?.complete && image.naturalWidth && visible(image)) || (story && visible(story))) return true;
     }
-    if (frame.hasAttribute('data-colab-placeholder') && visible(body)) measured = true;
-    else waiting = true;
   }
-  return measured && !waiting;
+  // Exact placeholders establish layout but contain no destination pixels.
+  // The handoff deadline still frees an empty viewport or a stalled load.
+  return false;
 }
 
 function keepPaint(from: Host, target: string) {
@@ -534,7 +532,7 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
         'data-colab-photo',
         'data-colab-in-view',
         'data-colab-paint',
-        'data-colab-placeholder',
+        'data-status',
         'data-colab-collection-name',
         'data-selected',
       ],

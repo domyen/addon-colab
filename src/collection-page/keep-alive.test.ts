@@ -106,14 +106,15 @@ describe('keep-alive', () => {
     off();
   });
 
-  it('keeps the incumbent visible and inert until its own decorator reclaims it', async () => {
+  const channel = new Channel({});
+  const select = (id: string) =>
+    channel.emit(SET_CURRENT_STORY, { storyId: `colab-collection-${id}--collection`, viewMode: 'story' });
+
+  async function withHandoff(run: (source: HTMLElement) => Promise<void>) {
     const meta = document.createElement('meta');
     meta.name = 'colab-fit';
     document.head.appendChild(meta);
     vi.stubGlobal('frameElement', { id: 'storybook-preview-iframe' });
-    const channel = new Channel({});
-    const select = (id: string) =>
-      channel.emit(SET_CURRENT_STORY, { storyId: `colab-collection-${id}--collection`, viewMode: 'story' });
     try {
       installCollectionHandoff(channel);
       await show('a');
@@ -122,6 +123,16 @@ describe('keep-alive', () => {
       select('b');
       expect(isCollectionParked('a')).toBe(true); // Before decorator cleanup, even between paints.
       await park('a');
+      await run(source);
+    } finally {
+      channel.emit(SET_CURRENT_STORY, { storyId: 'outside', viewMode: 'story' });
+      meta.remove();
+      vi.unstubAllGlobals();
+    }
+  }
+
+  it('keeps the incumbent visible and inert until its own decorator reclaims it', async () => {
+    await withHandoff(async (source) => {
       await show('b');
       expect(source.hasAttribute('data-colab-handoff')).toBe(true);
       select('a');
@@ -133,10 +144,50 @@ describe('keep-alive', () => {
       expect(isCollectionParked('b')).toBe(true);
       expect(source.hasAttribute('inert')).toBe(false);
       expect(source.hasAttribute('data-colab-handoff')).toBe(false);
-    } finally {
-      channel.emit(SET_CURRENT_STORY, { storyId: 'outside', viewMode: 'story' });
-      meta.remove();
-      vi.unstubAllGlobals();
-    }
+    });
+  });
+
+  it('holds the cover over exact placeholders until a visible story is ready', async () => {
+    await withHandoff(async (source) => {
+      await show('b');
+      const shell = document.querySelector<HTMLElement>('[data-colab-kept="b"] p')!;
+      shell.dataset.colabCollectionState = 'ready';
+      shell.innerHTML = `<span data-colab-canvas>
+        <span data-colab-paint="pending" data-colab-placeholder><span data-status="idle"></span></span>
+      </span>`;
+      const canvas = shell.firstElementChild!;
+      const frame = canvas.firstElementChild!;
+      const body = frame.firstElementChild!;
+      canvas.getBoundingClientRect = body.getBoundingClientRect = () => new DOMRect(0, 0, 400, 300);
+      const paint = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      await paint();
+      await paint();
+      await paint();
+      expect(source.hasAttribute('data-colab-handoff')).toBe(true);
+      expect(isCollectionParked('b')).toBe(true);
+
+      // A rendered Live story has no paused-frame input marker.
+      frame.removeAttribute('data-colab-placeholder');
+      frame.setAttribute('data-colab-paint', 'ready');
+      body.setAttribute('data-status', 'ready');
+      body.innerHTML = '<iframe data-story-frame-iframe></iframe>';
+      await paint();
+      await paint();
+      await paint();
+      expect(source.hasAttribute('data-colab-handoff')).toBe(false);
+      expect(isCollectionParked('b')).toBe(false);
+    });
+  });
+
+  it.each(['empty', 'error'])('releases the cover for an %s destination without frames', async (state) => {
+    await withHandoff(async (source) => {
+      await show('b');
+      const shell = document.querySelector<HTMLElement>('[data-colab-kept="b"] p')!;
+      shell.dataset.colabCollectionState = state === 'empty' ? 'ready' : 'error';
+      if (state === 'empty') shell.innerHTML = '<span data-colab-collection-message="empty"></span>';
+      await Promise.resolve();
+      expect(source.hasAttribute('data-colab-handoff')).toBe(false);
+      expect(isCollectionParked('b')).toBe(false);
+    });
   });
 });
