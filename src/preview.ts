@@ -8,6 +8,7 @@ import { withCollectionRoute } from './collection-page/decorator';
 import { installCollectionHandoff, trackCollectionRender } from './collection-page/keep-alive';
 import { prepareOverview, expire } from './collection-page/frame/atlas';
 import { refreshFrozenFrames, requestFrozenUpdate, updateGeneration } from './collection-page/frame/frozen-update';
+import { rememberLiveFocus } from './collection-page/frame/live-focus';
 import { confirmLiveUpdate, expectLiveUpdate } from './collection-page/frame/live-update';
 import { installEntryReady } from './collection-page/entry-ready';
 
@@ -64,6 +65,9 @@ if (
   window.frameElement?.closest('[data-colab-canvas] [data-story-frame-live]') &&
   document.querySelector('meta[name="colab-fit"]')
 ) {
+  import.meta.hot.on('vite:beforeUpdate', () => {
+    rememberLiveFocus(document, addons.getChannel());
+  });
   import.meta.hot.on('vite:afterUpdate', (payload) => {
     confirmLiveUpdate(window.frameElement, document, updateGeneration(payload));
   });
