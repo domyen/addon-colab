@@ -8,9 +8,8 @@
 //   loads, its pin is in view, marked and on its element, and the conversation shows;
 // - Escape closes the conversation, and the next Escape hides the sidebar and leaves comment mode;
 //   J and K open the next and previous open thread;
-// - a 40-message thread: the messages scroll inside the sidebar, the latest is shown, the reply box
-//   stays fully in view (also after scrolling the messages and after sending), a sent reply is saved
-//   and scrolls into view, and the page itself never scrolls (the 0.1.0 bug: threads didn't scroll);
+// - a 40-message thread: three latest replies, expand and fold, one rail scroll surface,
+//   the composer stays accessible, and a new reply is saved and visible;
 // - an agent reply written to the file shows in the open conversation within 2 s, set apart as the
 //   agent's; a new agent thread shows in the list within 2 s;
 // - Resolve and Reopen from the conversation, saved to the file, and the filters follow;
@@ -191,7 +190,6 @@ function replyBoxVisible(geo) {
   );
 }
 
-const atBottom = (scroll) => scroll.top + scroll.client >= scroll.height - 2;
 const openThreadId = (page) =>
   page.evaluate(
     () =>
@@ -430,36 +428,52 @@ try {
   await page.waitForTimeout(400);
   {
     const geo = await geometry(page);
-    check('long thread: all 40 messages are there', geo.messages === 40, geo.messages);
     check(
-      'long thread: the messages scroll inside the sidebar',
-      geo.paneScroll.height > geo.paneScroll.client * 2 && inside(geo.pane, geo.sidebar),
-      geo.paneScroll,
+      'long thread opens with the root and three latest replies',
+      geo.messages === 4 && /Message 40/.test(geo.last.text),
+      geo.messages,
     );
     check(
-      'long thread: it opens on the latest message',
-      atBottom(geo.paneScroll) && inside(geo.last.box, geo.pane) && /Message 40/.test(geo.last.text),
-      geo.paneScroll,
+      'the newest reply and composer are visible',
+      inside(geo.last.box, geo.list) && replyBoxVisible(geo),
+      geo.last,
     );
-    check('long thread: the reply box is fully in view', replyBoxVisible(geo), {
-      replyBox: geo.replyBox,
-      sidebar: geo.sidebar,
-    });
-    check('long thread: the page itself does not scroll', !geo.pageScrolls);
+    check('the page itself does not scroll', !geo.pageScrolls);
     await page.screenshot({ path: join(OUT, 'threads-long-light.png') });
-
-    // Scrolling the messages up keeps the reply box where it is.
-    await page.mouse.move(geo.pane.left + geo.pane.width / 2, geo.pane.top + geo.pane.height / 2);
-    await page.mouse.wheel(0, -1500);
-    await page.waitForTimeout(300);
+    const toggle = preview.getByRole('button', { name: 'Show 36 earlier replies' });
+    await toggle.focus();
+    await page.keyboard.press('Enter');
+    const all = await geometry(page);
+    check(
+      'all replies in one list, no inner scrollbar',
+      all.messages === 40 &&
+        all.paneScroll.height <= all.paneScroll.client + 1 &&
+        all.listScroll.height > all.listScroll.client * 2,
+      all.paneScroll,
+    );
+    await page.mouse.move(all.list.left + all.list.width / 2, all.list.top + all.list.height / 2);
+    await page.mouse.wheel(0, 650);
+    await page.waitForTimeout(250);
     const scrolled = await geometry(page);
     check(
-      'long thread: the wheel scrolls the messages (not the stories), the reply box stays in view',
-      scrolled.paneScroll.top < geo.paneScroll.top - 500 &&
-        scrolled.scroller.top === geo.scroller.top &&
+      'a wheel over replies scrolls only the list and the composer stays available',
+      scrolled.listScroll.top > all.listScroll.top + 500 &&
+        scrolled.scroller.top === all.scroller.top &&
         replyBoxVisible(scrolled) &&
-        Math.abs(scrolled.replyBox.top - geo.replyBox.top) < 1,
-      { pane: [geo.paneScroll.top, scrolled.paneScroll.top] },
+        !scrolled.pageScrolls,
+      scrolled.listScroll,
+    );
+    await page.mouse.wheel(0, -650);
+    await page.waitForTimeout(250);
+    await page.keyboard.press('Space');
+    await toggle.waitFor();
+    const folded = await geometry(page);
+    check(
+      'folding keeps focus, reading order and scroll position',
+      folded.messages === 4 &&
+        Math.abs(folded.listScroll.top - geo.listScroll.top) < 2 &&
+        (await toggle.evaluate((b) => b === b.ownerDocument.activeElement)),
+      folded.listScroll,
     );
   }
   await preview.locator('[data-colab-composer="reply"]').fill('Message 41: fixed on every viewport now.');
@@ -468,7 +482,8 @@ try {
     () =>
       document
         .querySelector('#storybook-preview-iframe')
-        .contentDocument.querySelectorAll('[data-colab-thread] [data-colab-message]').length === 41,
+        .contentDocument.querySelector('[data-colab-reply]:last-child')
+        ?.textContent?.includes('Message 41:'),
     null,
     { timeout: 5000 },
   );
@@ -483,7 +498,7 @@ try {
     );
     check(
       'long thread: the new message scrolls into view',
-      atBottom(geo.paneScroll) && inside(geo.last.box, geo.pane) && /Message 41/.test(geo.last.text),
+      geo.messages === 4 && inside(geo.last.box, geo.list) && /Message 41/.test(geo.last.text),
       geo.paneScroll,
     );
     check(
@@ -521,8 +536,8 @@ try {
       'it is set apart as the agent’s and scrolled into view',
       geo.last.author === 'agent' &&
         /Agent/.test(geo.last.text) &&
-        atBottom(geo.paneScroll) &&
-        inside(geo.last.box, geo.pane),
+        geo.messages === 4 &&
+        inside(geo.last.box, geo.list),
     );
     const colours = await page.evaluate(() => {
       const doc = document.querySelector('#storybook-preview-iframe').contentDocument;

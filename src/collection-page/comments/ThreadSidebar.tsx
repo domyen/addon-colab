@@ -56,8 +56,9 @@ const Aside = styled.aside(({ theme }) => ({
   flex: 'none',
   display: 'flex',
   flexDirection: 'column',
+  containerType: 'inline-size',
   minHeight: 0,
-  maxWidth: '50%',
+  maxWidth: 'min(100%, max(260px,50%))',
   boxSizing: 'border-box',
   borderLeft: `1px solid ${theme.appBorderColor}`,
   background: theme.background.content,
@@ -73,6 +74,7 @@ const Head = styled.div(({ theme }) => ({
   alignItems: 'center',
   gap: 6,
   minHeight: 40,
+  '@container (max-width: 302px)': { '& > [data-colab-thread-total]': { display: 'none' } },
   padding: '0 6px 0 12px',
   boxSizing: 'border-box',
   borderBottom: `1px solid ${theme.appBorderColor}`,
@@ -94,6 +96,12 @@ const Filters = styled.div(({ theme }) => ({
   flexWrap: 'wrap',
   gap: 2,
   padding: '6px 8px',
+  '@container (max-width: 320px)': {
+    gap: 0,
+    padding: '4px',
+    '& [role="radio"]': { paddingInline: 5 },
+    '& [role="radio"]:not([aria-checked="true"]) [data-filter-count]': { display: 'none' },
+  },
   borderBottom: `1px solid ${theme.appBorderColor}`,
 }));
 
@@ -109,7 +117,8 @@ const ScrollPane = styled.div({
   flex: '1 1 auto',
   minHeight: 0,
   overflowY: 'auto',
-  containerType: 'size',
+  scrollPaddingTop: 32,
+  overflowAnchor: 'none',
   overscrollBehavior: 'contain',
   outline: 'none',
 });
@@ -141,7 +150,12 @@ const GroupCount = styled.span(({ theme }) => ({
 // A thread group is a <div role="group">, not a <section>: the collection page shares the preview
 // with the project's CSS, which often styles bare `section` (Storybook's example page.css gives it
 // padding, a max width and #333 text).
-const ThreadList = styled.ul({ listStyle: 'none', margin: 0, padding: '0 14px 6px' });
+const ThreadList = styled.ul({
+  listStyle: 'none',
+  margin: 0,
+  padding: '0 14px 6px',
+  '@container (max-width: 320px)': { paddingInline: 8 },
+});
 
 const Empty = styled.div(({ theme }) => ({
   padding: '24px 16px',
@@ -246,7 +260,9 @@ function FilterBar({
           onClick={() => onChange(option)}
         >
           {FILTER_LABELS[option]}
-          <FilterCount aria-hidden>{counts[option]}</FilterCount>
+          <FilterCount data-filter-count="" aria-hidden>
+            {counts[option]}
+          </FilterCount>
         </ToggleButton>
       ))}
     </Filters>
@@ -338,7 +354,8 @@ export function ThreadSidebar({
     const list = listRef.current;
     if (!list) return;
     const before = priorOrder.current;
-    const changed = last.current !== openId;
+    const prior = last.current;
+    const changed = prior !== openId;
     if (open && changed && index < 0) {
       setFilter(open.status === 'resolved' ? 'resolved' : 'open');
       return;
@@ -359,8 +376,10 @@ export function ThreadSidebar({
         target?.scrollIntoView({ block: 'nearest' });
       }
     }
-    if (!openId || !changed) return;
-    const card = row(openId)?.parentElement;
+    if (!changed) return;
+    const selected = openId ?? (prior && row(prior) === list.ownerDocument.activeElement ? prior : null);
+    if (!selected) return;
+    const card = row(selected)?.parentElement;
     if (!card) return;
     const rect = card.getBoundingClientRect();
     const view = list.getBoundingClientRect();

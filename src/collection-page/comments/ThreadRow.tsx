@@ -45,6 +45,7 @@ const Row = styled.button({
   background: 'transparent',
   color: 'inherit',
   borderRadius: 6,
+  scrollMarginTop: 36,
   font: 'inherit',
   textAlign: 'left',
   cursor: 'pointer',
@@ -52,6 +53,7 @@ const Row = styled.button({
   '&[data-status="resolved"]:not([aria-expanded="true"])': { opacity: 0.6 },
   '& > span': { gridColumn: 2, minWidth: 0, overflowWrap: 'anywhere' },
   '& > span:first-of-type': { gridColumn: 1 },
+  '&[aria-expanded="true"] [data-colab-thread-about]:not([data-context])': { display: 'none' },
   '& [data-colab-thread-about]': { minWidth: 0, whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' },
   '& time': { marginLeft: 8, color: 'var(--muted)' },
   '& [data-colab-thread-excerpt]': {
@@ -62,7 +64,7 @@ const Row = styled.button({
     WebkitBoxOrient: 'vertical',
     overflow: 'hidden',
   },
-  '&[aria-expanded="true"] [data-colab-thread-excerpt]': { display: 'block', maxHeight: 100, overflowY: 'auto' },
+  '&[aria-expanded="true"] [data-colab-thread-excerpt]': { display: 'block', overflow: 'visible' },
 });
 
 const Face = styled.span({
@@ -115,7 +117,11 @@ const Panel = styled.div(({ theme }) => ({
   flexDirection: 'column',
   width: 320,
   maxWidth: 'var(--discussion-width, calc(100vw - 24px))',
-  maxHeight: 'calc(100vh - 24px)',
+  maxHeight: 'var(--discussion-height, min(560px, 100vh - 24px))',
+  '& > *': { flexShrink: 0 },
+  '@media (max-width: 640px)': { '& [data-discussion-header] button': { padding: '4px', fontSize: 11 } },
+  '& [data-full-thread]': { display: 'none' },
+  '&[data-preview] [data-full-thread]': { display: 'inline-flex' },
   fontFamily: theme.typography.fonts.base,
   fontSize: 14,
   fontWeight: 400,
@@ -135,31 +141,52 @@ const Panel = styled.div(({ theme }) => ({
   },
 }));
 
-const History = styled.div({
-  overflowY: 'auto',
-  overscrollBehavior: 'contain',
-  maxHeight: 320,
-  '&[data-colab-thread-messages]': { maxHeight: 'clamp(104px,100cqh - 250px,320px)' },
-  'li:has([data-colab-reply-box][data-expanded]) &[data-colab-thread-messages]': {
-    maxHeight: 'clamp(104px,100cqh - 370px,320px)',
-  },
+const History = styled.div(({ theme }) => ({
   overflowWrap: 'anywhere',
   lineHeight: '20px',
-  '&:focus-visible': { outline: '2px solid #0069e0', outlineOffset: -2 },
   '& time': { color: 'var(--muted)' },
-  '& p': { margin: 0, padding: '0 12px 12px 40px', whiteSpace: 'pre-wrap' },
-  '& > :last-child p': { paddingBottom: 16 },
-});
+  '& p': { margin: 0, whiteSpace: 'pre-wrap' },
+  '& [data-author]': { padding: '0 12px 12px 40px' },
+  '& > div:last-child': { paddingBottom: 16 },
+  '&[data-colab-thread-messages]': {
+    marginLeft: 16,
+    borderLeft: '1px solid ' + theme.appBorderColor,
+    '& [data-author]': { padding: '0 8px 8px 36px' },
+    '& [data-author] > div': { height: '24px', paddingTop: 0 },
+  },
+  '&[data-pin-messages] p': {
+    display: '-webkit-box',
+    WebkitBoxOrient: 'vertical',
+    WebkitLineClamp: 'var(--lines, 4)',
+    overflow: 'clip',
+  },
+}));
+
+const Earlier = styled(Action)(({ theme }) => ({
+  margin: '0 0 6px 28px',
+  color: theme.base === 'dark' ? '#91caff' : '#0062b8',
+  scrollMarginTop: 36,
+}));
+
 const Byline = styled.div({
   display: 'flex',
   alignItems: 'center',
   gap: 6,
-  padding: '6px 6px 0 12px',
+  marginLeft: -28,
+  paddingTop: 6,
   height: 28,
   boxSizing: 'content-box',
   '& b': { marginLeft: 6 },
 });
 const ReplyBox = styled.div(({ theme }) => ({
+  '&[data-colab-reply-box]': {
+    position: 'sticky',
+    bottom: 0,
+    background: theme.background.content,
+    borderRadius: '0 0 6px 6px',
+    padding: 8,
+    boxShadow: '0 -5px 6px -3px ' + theme.background.content,
+  },
   display: 'flex',
   alignItems: 'center',
   gap: 12,
@@ -177,6 +204,7 @@ const ReplyBox = styled.div(({ theme }) => ({
   },
   '&[data-expanded] > div': {
     flexWrap: 'wrap',
+    '& textarea': { flex: '0 0 100%' },
     justifyContent: 'flex-end',
     padding: '10px 6px 0 12px',
     background: theme.background.content,
@@ -196,9 +224,17 @@ const ReplyBox = styled.div(({ theme }) => ({
     lineHeight: '20px',
     color: 'inherit',
     minHeight: 22,
-    maxHeight: 120,
+    maxHeight: 'min(120px, 18vh)',
   },
-  '& small': { flex: 1, color: 'var(--muted)' },
+  '& textarea::placeholder': { color: 'var(--muted)', opacity: 1 },
+  '& small': {
+    flex: '1 1 100px',
+    minWidth: 0,
+    overflowWrap: 'anywhere',
+    lineHeight: '16px',
+    color: 'var(--muted)',
+    '&[data-over]': { color: theme.base === 'dark' ? '#ffad9e' : '#b42318' },
+  },
 }));
 
 function When({ iso }: { iso: string }) {
@@ -209,40 +245,94 @@ function When({ iso }: { iso: string }) {
   );
 }
 
-function Messages({ thread, popup }: { thread: Thread; popup: boolean }) {
+const PREVIEW_REPLIES = 3;
+
+function Message({ message, popup = false }: { message: Thread['replies'][number]; popup?: boolean }) {
+  return (
+    <div
+      data-colab-message={popup ? undefined : ''}
+      data-colab-reply={popup ? undefined : message.id}
+      data-author={message.author}
+    >
+      <Byline>
+        <Avatar author={message.author} />
+        <b>{authorLabel(message.author)}</b>
+        <When iso={message.createdAt} />
+      </Byline>
+      <p>{message.body}</p>
+    </div>
+  );
+}
+
+function Replies({ thread, showAll, toggle }: { thread: Thread; showAll: boolean; toggle: () => void }) {
+  const id = useId();
+  const earlier = thread.replies.length - PREVIEW_REPLIES;
+  if (!thread.replies.length) return null;
+  return (
+    <History data-colab-thread-messages="">
+      {earlier > 0 && (
+        <Earlier type="button" aria-expanded={showAll} aria-controls={id} onClick={toggle}>
+          {showAll ? 'Show fewer replies' : 'Show ' + earlier + ' earlier ' + (earlier === 1 ? 'reply' : 'replies')}
+        </Earlier>
+      )}
+      {earlier > 0 && (
+        <div id={id} hidden={!showAll} style={{ padding: 0 }}>
+          {showAll && thread.replies.slice(0, earlier).map((message) => <Message key={message.id} message={message} />)}
+        </div>
+      )}
+      {thread.replies.slice(-PREVIEW_REPLIES).map((message) => (
+        <Message key={message.id} message={message} />
+      ))}
+    </History>
+  );
+}
+
+// The pin is a preview, not a second scrolling conversation. Budget the space left
+// after the controls and draft, keeping the latest exchange in a short viewport.
+function PinMessages({ thread }: { thread: Thread }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const pane = ref.current;
-    const last = pane?.lastElementChild;
-    if (!pane || !last) return;
-    const rect = pane.getBoundingClientRect();
-    const scale = rect.height / pane.offsetHeight || 1;
-    pane.scrollTop += Math.min(pane.scrollHeight, (last.getBoundingClientRect().top - rect.top) / scale);
-  }, [thread.replies.length]);
-  const messages = popup ? [thread, ...thread.replies] : thread.replies;
-  if (!messages.length) return null;
+    const history = ref.current!;
+    const panel = history.parentElement!;
+    const header = panel.firstElementChild!;
+    const form = history.nextElementSibling;
+    const positioner = panel.parentElement!;
+    const fit = () => {
+      const room = parseFloat(getComputedStyle(panel).maxHeight) - header.clientHeight - 1 - (form?.clientHeight ?? 0);
+      const items = Array.from(history.children) as HTMLElement[];
+      const bodies = items.map((item) => item.querySelector('p')!);
+      for (const item of items) if (item.hidden) item.hidden = false;
+      const heights = bodies.map((body) => body.scrollHeight);
+      const spacing = items.map((item, i) => item.offsetHeight - bodies[i]!.offsetHeight);
+      let start = 0;
+      const height = (lines: number) =>
+        heights.slice(start).reduce((h, v, i) => h + spacing[start + i]! + Math.min(v, 20 * lines), 0);
+      while (start < items.length && height(1) > room) start++;
+      let lines = 4;
+      while (lines > 1 && height(lines) > room) lines--;
+      items.forEach((item, i) => {
+        item.hidden = i < start;
+      });
+      history.style.setProperty('--lines', String(lines));
+      panel.toggleAttribute(
+        'data-preview',
+        start > 0 || thread.replies.length > PREVIEW_REPLIES || heights.some((v) => v > lines * 20),
+      );
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(panel);
+    if (form) observer.observe(form);
+    positioner.addEventListener('discussion-resize', fit);
+    return () => {
+      observer.disconnect();
+      positioner.removeEventListener('discussion-resize', fit);
+    };
+  }, [thread]);
   return (
-    <History
-      ref={ref}
-      tabIndex={0}
-      role="region"
-      aria-label="Messages"
-      data-colab-thread-messages={popup ? undefined : ''}
-    >
-      {messages.map((message) => (
-        <div
-          key={message.id}
-          data-colab-message={popup ? undefined : ''}
-          data-colab-reply={popup ? undefined : message.id}
-          data-author={message.author}
-        >
-          <Byline>
-            <Avatar author={message.author} />
-            <b>{authorLabel(message.author)}</b>
-            <When iso={message.createdAt} />
-          </Byline>
-          <p>{message.body}</p>
-        </div>
+    <History ref={ref} data-pin-messages="" role="region" aria-label="Messages" tabIndex={-1}>
+      {[thread, ...thread.replies.slice(-PREVIEW_REPLIES)].map((message) => (
+        <Message key={message.id} message={message} popup />
       ))}
     </History>
   );
@@ -312,7 +402,7 @@ function Reply({ text, busy, onChange, onSend, popup = false }: ReplyProps & { p
           onClick={onSend}
         >
           <ArrowUpIcon
-            size={14}
+            size={18}
             style={{ border: '1px solid currentColor', borderRadius: '50%', boxSizing: 'border-box', padding: 2 }}
           />
         </Action>
@@ -367,6 +457,21 @@ interface RowProps {
 export function ThreadRow({ thread, about, expanded, pin, readOnly, onToggle, onStatus, drafts, onReply }: RowProps) {
   const reply = useReply(thread.id, drafts, onReply);
   const [saving, setSaving] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const card = useRef<HTMLLIElement>(null);
+  useLayoutEffect(() => {
+    if (!expanded && showAll) setShowAll(false);
+  }, [expanded, showAll]);
+  const fullThread = () => {
+    setShowAll(true);
+    const target = card.current?.querySelector<HTMLElement>('[data-colab-thread-row]');
+    target?.focus({ preventScroll: true });
+    const list = target?.closest('[data-colab-thread-list]');
+    if (target && list)
+      list.scrollTop +=
+        ((target.getBoundingClientRect().top - list.getBoundingClientRect().top - 36) * list.clientHeight) /
+        list.getBoundingClientRect().height;
+  };
   const resolved = thread.status === 'resolved';
   const count = thread.replies.length;
   const label = resolved ? 'Reopen' : 'Resolve';
@@ -375,7 +480,10 @@ export function ThreadRow({ thread, about, expanded, pin, readOnly, onToggle, on
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (pin && expanded && pin.ownerDocument.activeElement === pin) {
-      panel.current?.querySelector<HTMLElement>('[role="region"]')?.focus({ preventScroll: true });
+      const target = panel.current?.closest('[data-hidden]')
+        ? card.current?.querySelector<HTMLElement>('[data-colab-thread-row]')
+        : panel.current?.querySelector<HTMLElement>('[role="region"]');
+      target?.focus({ preventScroll: true });
     }
   }, [pin, expanded]);
   const status = !readOnly && (
@@ -405,7 +513,7 @@ export function ThreadRow({ thread, about, expanded, pin, readOnly, onToggle, on
     pin?.focus({ preventScroll: true });
   };
   return (
-    <Card data-thread-id={thread.id} data-colab-thread={expanded ? thread.id : undefined}>
+    <Card ref={card} data-thread-id={thread.id} data-colab-thread={expanded ? thread.id : undefined}>
       <Row
         type="button"
         data-colab-thread-row={thread.id}
@@ -437,11 +545,12 @@ export function ThreadRow({ thread, about, expanded, pin, readOnly, onToggle, on
         <span
           style={{ fontSize: 12, lineHeight: '16px', color: 'var(--muted)', marginTop: 2 }}
           data-colab-thread-about=""
+          data-context={resolved || thread.anchor.type === 'element' ? '' : undefined}
           title={about}
         >
           {[
             count && !expanded ? repliesLabel(count) : null,
-            badge,
+            expanded ? null : badge,
             thread.anchor.type === 'element' ? describeTarget(thread.anchor.target) : null,
             resolved ? 'Resolved' : null,
           ]
@@ -451,8 +560,8 @@ export function ThreadRow({ thread, about, expanded, pin, readOnly, onToggle, on
       </Row>
       {status}
       {expanded && (
-        <div id={region}>
-          <Messages thread={thread} popup={false} />
+        <div id={region} style={{ display: 'contents' }}>
+          <Replies thread={thread} showAll={showAll} toggle={() => setShowAll((v) => !v)} />
           {!readOnly && <Reply {...reply} />}
           {pin && (
             <NonModalPopover
@@ -468,11 +577,14 @@ export function ThreadRow({ thread, about, expanded, pin, readOnly, onToggle, on
               <Panel ref={panel} data-colab-discussion={thread.id}>
                 <div data-discussion-header="">
                   {status}
+                  <Action type="button" data-full-thread="" onClick={fullThread}>
+                    {count > PREVIEW_REPLIES ? 'View all ' + repliesLabel(count) : 'View full thread'}
+                  </Action>
                   <Action type="button" style={{ marginLeft: 'auto' }} aria-label="Close thread" onClick={close}>
                     <CrossIcon size={14} />
                   </Action>
                 </div>
-                <Messages thread={thread} popup />
+                <PinMessages thread={thread} />
                 {!readOnly && <Reply {...reply} popup />}
               </Panel>
             </NonModalPopover>

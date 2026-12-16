@@ -137,26 +137,29 @@ const sidebars = (canvasElement: HTMLElement) => [
   ...canvasElement.querySelectorAll<HTMLElement>('[data-colab-thread-sidebar]'),
 ];
 
-/** In each sidebar (light and dark): no message is wider than its box, and the reply box is in view. */
+/** Even a very long message flows in the one list, with the composer reachable. */
 async function expectLongConversation(canvasElement: HTMLElement) {
   for (const sidebar of sidebars(canvasElement)) {
     const pane = sidebar.querySelector<HTMLElement>('[data-colab-thread-messages]')!;
-    const box = sidebar.querySelector<HTMLElement>('[data-colab-reply-box]')!;
-    await waitFor(() => expect(pane.scrollHeight).toBeGreaterThan(pane.clientHeight));
-    for (const body of pane.querySelectorAll<HTMLElement>('[data-colab-message] p')) {
-      await expect(body.scrollWidth).toBeLessThanOrEqual(body.clientWidth);
+    const list = sidebar.querySelector<HTMLElement>('[data-colab-thread-list]')!;
+    await waitFor(() => expect(list.scrollHeight).toBeGreaterThan(list.clientHeight));
+    for (const body of sidebar.querySelectorAll<HTMLElement>(
+      '[data-colab-message] p, [data-colab-thread] [data-colab-thread-excerpt]',
+    )) {
+      await expect(body.scrollWidth).toBeLessThanOrEqual(body.clientWidth + 1);
+      await expect(body.scrollHeight).toBeLessThanOrEqual(body.clientHeight + 1);
     }
-    await expect(pane.scrollWidth).toBeLessThanOrEqual(pane.clientWidth);
-    await expect(box.getBoundingClientRect().bottom).toBeLessThanOrEqual(sidebar.getBoundingClientRect().bottom + 1);
-    // The latest message is taller than the pane: it opens at its start, author and time in view.
-    const latest = pane.querySelector<HTMLElement>('[data-colab-message]:last-child > div')!;
-    const top = latest.getBoundingClientRect().top - pane.getBoundingClientRect().top;
-    await expect(top).toBeGreaterThanOrEqual(0);
-    await expect(top).toBeLessThan(40);
+    await expect(pane.scrollHeight).toBeLessThanOrEqual(pane.clientHeight + 1);
   }
 }
 
-const Frame = styled.div({ position: 'absolute', inset: 0, display: 'flex', justifyContent: 'flex-end' });
+const Frame = styled.div({
+  position: 'absolute',
+  inset: 0,
+  display: 'flex',
+  justifyContent: 'center',
+  '& > aside': { maxWidth: '100%' },
+});
 
 /** The sidebar with its state (open thread, replies) kept in the story, as the page keeps it. */
 function Stateful(props: ThreadSidebarProps) {
@@ -280,31 +283,46 @@ export const Populated: Story = {
   },
 };
 
-export const InlineThreads: Story = {};
+export const InlineThreads: Story = {
+  parameters: { paneHeight: 720 },
+  args: {
+    openId: 't-collection',
+    threads: [
+      {
+        ...populated[0]!,
+        replies: [
+          message('check-payment', 'user', 'Can we include the failed payment state?', 160),
+          message('retry', 'agent', 'Added the declined card and retry flows.', 145),
+          message('address', 'user', 'Does retry keep the billing address?', 110),
+          message('confirm', 'agent', 'Yes, only the card details reset.', 90),
+          message('narrow', 'user', 'Please check the narrow layout too.', 64),
+          message('result', 'agent', 'The error now wraps above the retry button at 320 px.', 48),
+        ],
+      },
+      ...populated.slice(1),
+    ],
+  },
+};
 export const ReadOnly: Story = { args: { readOnly: true, openId: 't-logout' } };
 
 /** A conversation open, with Resolve, the agent's messages set apart, and the reply box. */
 export const Conversation: Story = { args: { openId: 't-logout' } };
 
-/**
- * A 40-message thread: the messages scroll between the header and the reply box, which stays in
- * view; the latest message is shown first, and a new one scrolls into view.
- */
+/** Larger histories can be expanded and folded without leaving the list. */
 export const LongThread: Story = {
   args: { threads: [long, ...populated], openId: 't-long' },
   play: async ({ canvasElement }) => {
-    const [light] = canvasElement.querySelectorAll<HTMLElement>('[data-colab-thread-sidebar]');
-    const pane = light!.querySelector<HTMLElement>('[data-colab-thread-messages]')!;
-    const box = light!.querySelector<HTMLElement>('[data-colab-reply-box]')!;
+    const [light] = sidebars(canvasElement);
+    const ui = within(light!);
+    const toggle = ui.getByRole('button', { name: 'Show 36 earlier replies' });
+    await expect(light!.querySelectorAll('[data-colab-message]')).toHaveLength(4);
+    await expect(ui.getByText(/^Message 40:/)).toBeVisible();
+    await userEvent.click(toggle);
     await expect(light!.querySelectorAll('[data-colab-message]')).toHaveLength(40);
-    await expect(pane.scrollHeight).toBeGreaterThan(pane.clientHeight);
-    await waitFor(() => expect(pane.scrollTop + pane.clientHeight).toBeGreaterThanOrEqual(pane.scrollHeight - 1));
-    const sidebarRect = light!.getBoundingClientRect();
-    await expect(box.getBoundingClientRect().bottom).toBeLessThanOrEqual(sidebarRect.bottom + 1);
-    await userEvent.type(within(box).getByRole('textbox'), 'Message 41: fixed now.');
-    await userEvent.click(within(box).getByRole('button', { name: 'Reply' }));
-    await waitFor(() => expect(light!.querySelectorAll('[data-colab-message]')).toHaveLength(41));
-    await waitFor(() => expect(pane.scrollTop + pane.clientHeight).toBeGreaterThanOrEqual(pane.scrollHeight - 1));
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await userEvent.click(toggle);
+    await expect(light!.querySelectorAll('[data-colab-message]')).toHaveLength(4);
+    await expect(toggle).toHaveFocus();
   },
 };
 
@@ -326,7 +344,7 @@ export const LongFirstComments: Story = {
   },
 };
 
-/** Your long review comment and the agent's long answer: they scroll between the header and the reply box. */
+/** Your long review comment and the agent's long answer: the list provides the only scroll area. */
 export const LongConversation: Story = {
   args: { threads: longThreads, openId: 't-long-user' },
   play: async ({ canvasElement }) => expectLongConversation(canvasElement),

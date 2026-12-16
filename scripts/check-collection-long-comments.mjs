@@ -1,9 +1,7 @@
 // Very long comments on the collection page, in Grid, Rows and Columns, light and dark:
 // - a ~5,000-character comment of many paragraphs, from the user (in the file) and from the agent
-//   (start_thread and reply_to_thread over /colab/mcp): in the thread sidebar its messages scroll
-//   inside the sidebar and open at the start of the latest message, the reply box and Resolve stay
-//   in view, the sidebar keeps its width, nothing leaves the window or makes the page scroll, and
-//   its line breaks are kept;
+//   (start_thread and reply_to_thread over /colab/mcp): messages flow in one list, the reply box stays
+//   accessible, the sidebar keeps its width and line breaks and the page never scrolls;
 // - one unbroken 500-character URL: it wraps inside its message and widens nothing;
 // - the list row of a thread whose first message is long or a URL: cut after two lines, inside
 //   the row;
@@ -128,6 +126,7 @@ function geometry(page) {
       element && { box: box(element), scroll: element.scrollHeight, client: element.clientHeight };
     return {
       view: { left: 0, top: 0, right: root.clientWidth, bottom: root.clientHeight },
+      list: field(doc.querySelector('[data-colab-thread-list]')),
       pageScrolls:
         root.scrollTop !== 0 ||
         root.scrollLeft !== 0 ||
@@ -174,6 +173,7 @@ function geometry(page) {
       replyDisabled: offButton(doc.querySelector('[data-colab-submit="reply"]')),
       cancel: box(doc.querySelector('[data-colab-cancel="thread"]')),
       threadCount: doc.querySelector('[data-colab-length="thread"]')?.textContent ?? null,
+      replyHint: box(doc.querySelector('[data-colab-length="reply"]')),
       replyCount: doc.querySelector('[data-colab-length="reply"]')?.textContent ?? null,
     };
   });
@@ -252,18 +252,16 @@ async function checkView(page, preview, view, scheme) {
     await openThread(page, preview, id);
     geo = await geometry(page);
     check(
-      `${tag}: a long ${who} thread scrolls inside the sidebar, not sideways`,
-      geo.pane.scroll > geo.pane.client * 3 && geo.pane.sideways <= 0 && inside(geo.pane.box, geo.sidebar),
+      `${tag}: long ${who} messages flow in the list without an inner scrollbar`,
+      geo.pane.scroll <= geo.pane.client + 1 &&
+        geo.pane.sideways <= 0 &&
+        geo.list.scroll > geo.list.client * 3 &&
+        geo.bodies[0].box.height > geo.list.client,
       geo.pane,
     );
     check(
-      `${tag}: a long ${who} thread opens at the start of its latest message, its author and time in view`,
-      inside(geo.latest, geo.pane.box) && geo.latest.top - geo.pane.box.top < 40,
-      { latest: geo.latest, pane: geo.pane.box },
-    );
-    check(
-      `${tag}: with a long ${who} thread, Resolve, collapse and the reply box are in view`,
-      [geo.resolve, geo.collapse, geo.replyBox, geo.replyButton, geo.replyField.box].every(
+      `${tag}: Resolve and the composer are reachable before scrolling`,
+      [geo.resolve, geo.replyBox, geo.replyButton, geo.replyField.box].every(
         (b) => inside(b, geo.sidebar) && inside(b, geo.view),
       ),
       { resolve: geo.resolve, replyBox: geo.replyBox, sidebar: geo.sidebar },
@@ -397,6 +395,10 @@ async function checkView(page, preview, view, scheme) {
     `${tag}: past 10,000 characters the reply box says so and Reply is off`,
     geo.replyCount === '50 characters over the 10,000 limit' &&
       geo.replyDisabled === true &&
+      geo.replyHint.width > 100 &&
+      geo.replyHint.height <= 48 &&
+      inside(geo.replyHint, geo.replyBox) &&
+      inside(geo.replyButton, geo.replyBox) &&
       inside(geo.replyBox, geo.view),
     { count: geo.replyCount, disabled: geo.replyDisabled },
   );

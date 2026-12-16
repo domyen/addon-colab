@@ -20,6 +20,9 @@ const pin = (id, i, x, y, body, m, replies = [], author = 'user') => ({
 const threads = [
   pin('button', 1, 78, 38, 'How does the button look in dark mode?', 32, [], 'agent'),
   pin('spacing', 0, 125, 48, 'Tighten the padding on the compact banner.', 54, [
+    msg('proposal', 'Shall I use the small token?', 52, 'agent'),
+    msg('choice', 'Yes, please.', 48),
+    msg('progress', 'Checking the layout.', 45, 'agent'),
     msg('answer', 'Updated the padding.', 39, 'agent'),
   ]),
   pin('logout', 0, 420, 46, 'Should Log out be a secondary button?', 35),
@@ -65,6 +68,16 @@ try {
   await row('spacing').click();
   await open('spacing');
   assert.equal(await step('Previous comment').isDisabled(), true);
+  const shown = () =>
+    sidebar.locator('[data-colab-reply]').evaluateAll((els) => els.map((el) => el.dataset.colabReply));
+  assert.deepEqual(await shown(), ['choice', 'progress', 'answer']);
+  const more = sidebar.getByRole('button', { name: 'Show 1 earlier reply' });
+  await more.waitFor();
+  await card('spacing').getByRole('button', { name: 'View all 4 replies' }).click();
+  assert.equal(await focused(row('spacing')), true);
+  assert.deepEqual(await shown(), ['proposal', 'choice', 'progress', 'answer']);
+  await sidebar.getByRole('button', { name: 'Show fewer replies' }).click();
+  assert.equal(await focused(more), true);
   await reply.pressSequentially('jk c');
   await reply.press('Shift+Enter');
   await reply.pressSequentially('part two');
@@ -83,6 +96,7 @@ try {
   await step('Previous comment').click();
   await open('spacing');
   assert.equal(await reply.inputValue(), 'jk c\npart two');
+  assert.deepEqual(await shown(), ['choice', 'progress', 'answer']);
   await row('spacing').click();
   assert.equal(await sidebar.locator('[data-colab-thread]').count(), 0);
   assert.equal(await f.locator('[data-colab-discussion]').count(), 0);
@@ -107,7 +121,8 @@ try {
   assert.equal(await popupReply.inputValue(), 'Keep this reply');
   await popupReply.press('Enter');
   await sidebar.getByText('Keep this reply', { exact: true }).waitFor();
-  assert.equal(readCollection().threads.find((t) => t.id === 'spacing').replies.length, 2);
+  assert.equal(readCollection().threads.find((t) => t.id === 'spacing').replies.length, 5);
+  await sidebar.getByRole('button', { name: 'Show 2 earlier replies' }).waitFor();
   assert.equal(await reply.inputValue(), '');
   await action.click();
   await row('spacing').waitFor({ state: 'detached' });
@@ -135,6 +150,13 @@ try {
   await tf.locator('[data-colab-comments-toggle]').tap();
   const touchAction = tf.locator('[data-colab-thread-status-toggle]').first();
   assert.equal(await touchAction.evaluate((el) => getComputedStyle(el).opacity), '1');
+  const touchRow = tf.locator('[data-colab-thread-row="spacing"]');
+  await touchRow.tap();
+  const rail = tf.locator('[data-colab-thread-sidebar]');
+  await rail.getByRole('button', { name: 'Show 2 earlier replies' }).tap();
+  assert.equal(await rail.locator('[data-colab-reply]').count(), 5);
+  await rail.getByRole('button', { name: 'Show fewer replies' }).tap();
+  assert.equal(await rail.locator('[data-colab-reply]').count(), 3);
   console.log('Inline navigation, pins, hover, keyboard, touch and explicit writes passed.');
 } finally {
   await browser.close();
