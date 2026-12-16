@@ -28,6 +28,8 @@ export interface OverviewProvider {
   dpr: number;
   scheme: 'dark' | 'light';
   frames: OverviewFrame[];
+  /** Explicit 96 MiB decoded budget for this trusted, development-only local profile. */
+  largeDecodedCache?: true;
   capture(input: Capture): Promise<Uint8Array | undefined>;
   captureStrip?(input: Capture & { strip: BandStrip }): Promise<Uint8Array | undefined>;
 }
@@ -275,6 +277,7 @@ export function createOverview(
           motion,
           dpr,
           scheme,
+          ...(provider.largeDecodedCache === true ? { largeDecodedCache: true } : {}),
           rows: entries.map((e) => e.row).filter((row) => row.levels.length || row.footprint),
         }),
       ),

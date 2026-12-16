@@ -79,7 +79,10 @@ try {
       const stats = items.map(() => ({ visits: 0, sharp: false, previous: false, gaps: 0, soft: 0, warmSoft: 0 }));
       // A coarse photo is sharp only where its signed native strips jointly cover the visible slice.
       function stripCoverage(body, band, clip, need) {
-        const region = body.getBoundingClientRect();
+        // Measure the inner stage, not the rounded/bordered frame chrome.
+        const stage = body.querySelector('img[data-colab-photo]')?.parentElement;
+        if (!stage) return false;
+        const region = stage.getBoundingClientRect();
         let y = Math.max(clip.top, region.top);
         const until = Math.min(clip.bottom, region.bottom);
         for (const img of body.querySelectorAll('img[data-colab-native-strip]')) {
@@ -129,6 +132,13 @@ try {
             return;
           const s = stats[i];
           s.visits++;
+          const eligible = rows.find(
+            (row) =>
+              new URL(row.path, location.origin).searchParams.get('id') === tile.dataset.colabItemStory &&
+              row.width === body.clientWidth &&
+              (row.levels.some((l) => l.zoom >= zoom) || row.band?.zoom >= zoom),
+          );
+          if (eligible) s.signed = true;
           const image = body.querySelector('img[data-colab-photo],img[data-colab-retiring-photo]');
           const child = body.querySelector('iframe[data-story-frame-open]');
           const real =
@@ -139,6 +149,7 @@ try {
           const now = Math.round(performance.timeOrigin + performance.now() - startTime);
           if (real || photo) firstSampleMs ??= now;
           if (!real && !photo && s.previous) s.gaps++;
+          if (!real && !photo && s.signed) s.emptySigned = (s.emptySigned ?? 0) + 1;
           if (real || photo) s.previous = true;
           if (real) {
             s.real = true;
@@ -160,8 +171,26 @@ try {
           s.firstPhotoMs ??= now;
           s.need = need;
           const native = photo >= need && photo >= image.getBoundingClientRect().width * devicePixelRatio - 0.01;
-          if (row.band)
-            s.maxStrips = Math.max(s.maxStrips ?? 0, body.querySelectorAll('img[data-colab-native-strip]').length);
+          if (row.band) {
+            const images = [...body.querySelectorAll('img[data-colab-native-strip]')];
+            if (images.length > (s.maxStrips ?? 0)) {
+              s.maxStrips = images.length;
+              const bounds = (r) => [r.left, r.top, r.right, r.bottom];
+              s.stripDetail = {
+                clip: bounds(clip),
+                box: bounds(box),
+                stage: bounds(image.parentElement.getBoundingClientRect()),
+                strips: images.map((x) => [
+                  x.dataset.colabNativeStrip,
+                  x.complete,
+                  x.naturalWidth,
+                  x.naturalHeight,
+                  visible(x),
+                  ...bounds(x.getBoundingClientRect()),
+                ]),
+              };
+            }
+          }
           const strips = row.band && stripCoverage(body, row.band, clip, need);
           if (strips) s.stripPixels = row.band.cols;
           if (native || strips) {
@@ -188,6 +217,9 @@ try {
         stop() {
           cancelAnimationFrame(frame);
           return { samples, invalid, reason, firstSampleMs, stats };
+        },
+        capture() {
+          return stats.map((s) => ({ ...s }));
         },
       };
     },
@@ -257,10 +289,32 @@ try {
     );
     await delay(side === 'right' ? 1800 : 1200);
   }
+  const firstTraverse = await probe.evaluate((p) => p.capture());
+  if (process.env.PAN_VERIFY_MIDDLE === '1') {
+    for (let i = 0; i < 14; i++) {
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseWheel',
+        x: b.x + b.width * 0.6,
+        y: b.y + b.height * 0.22,
+        deltaX: 96,
+        deltaY: 0,
+      });
+      await delay(14);
+    }
+    await delay(2300);
+  }
   const result = await probe.evaluate((p) => p.stop());
   const { invalid, stats } = result;
   console.log(
-    JSON.stringify({ capturedMs, activity, startedWith: served(initialAssets), initial, endpoints, ...result }),
+    JSON.stringify({
+      capturedMs,
+      activity,
+      startedWith: served(initialAssets),
+      initial,
+      endpoints,
+      firstTraverse,
+      ...result,
+    }),
   );
   assert.equal(invalid, 0, 'The canvas, signature or zoom changed');
   assert.ok(
@@ -272,7 +326,7 @@ try {
     'Missing the native 200 CSS px at 2x control',
   );
   assert.ok(
-    !stats.some((s) => s.warmSoft || (s.need && !s.sharp)),
+    !stats.some((s) => s.warmSoft || (s.signed && !s.sharp)),
     'A signed image stayed soft or lost previously visible detail',
   );
   assert.ok(!stats.some((s) => s.gaps), 'Previously visible content disappeared');

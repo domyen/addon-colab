@@ -60,6 +60,17 @@ it('requires a project provider, explicit opt in, development and literal loopba
   ])
     expect(enabled({ ...settings, ...overrides })).toBe(false);
 });
+it('only opts a trusted provider into the larger local decoded budget', () => {
+  const normal = profile(async () => undefined);
+  expect(JSON.parse(createOverview(normal, origin, root, vi.fn()).manifest().toString())).not.toHaveProperty(
+    'largeDecodedCache',
+  );
+  const large = { ...normal, largeDecodedCache: true } as const;
+  expect(JSON.parse(createOverview(large, origin, root, vi.fn()).manifest().toString())).toHaveProperty(
+    'largeDecodedCache',
+    true,
+  );
+});
 it('uses physical pixels, includes fractional phase, and rejects unbounded rasters', () => {
   expect(projection(400, 200, 2, { zoom: 0.25, dx: 0, dy: 0.25 })).toMatchObject({ cols: 200, rows: 101 });
   expect(projection(375, 200, 2, { zoom: 0.1, dx: 0.4, dy: 0, bucket: 80 })).toMatchObject({ cols: 80, rows: 40 });

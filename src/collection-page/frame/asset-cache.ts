@@ -54,7 +54,10 @@ export class DecodedImages {
     { image: HTMLImageElement; bytes: number; users: number; overview: boolean; retired?: boolean }
   >();
   private used = 0;
-  constructor(private readonly limit: number) {}
+  constructor(private limit: number) {}
+  setLimit(limit: number) {
+    this.limit = limit;
+  }
   // Optional return covers may use spare space but must never evict a
   // requested tier. A lookup here doesn't pin or promote the source.
   peek(key: string) {

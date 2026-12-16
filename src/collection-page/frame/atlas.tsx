@@ -8,7 +8,15 @@ import { CANVAS_MOVED_EVENT } from '../comments/frame-geometry';
 type Level = { key: string; bucket: number; cols: number; rows: number; zoom: number; dx: number; dy: number };
 type NativeBand = Omit<Level, 'key'> & { strips: NativeStrip[] };
 type Row = { footprint?: string; path: string; width: number; height: number; levels: Level[]; band?: NativeBand };
-type Atlas = { sig: string; scheme: string; agent: string; motion: boolean; dpr: number; rows: Row[] };
+type Atlas = {
+  sig: string;
+  scheme: string;
+  agent: string;
+  motion: boolean;
+  dpr: number;
+  largeDecodedCache?: true;
+  rows: Row[];
+};
 const path = '/__colab_fit';
 export const OverviewScope = React.createContext(false);
 const cache = new AssetCache(4 * 1024 * 1024);
@@ -87,6 +95,7 @@ function loadIndex() {
       const data: Atlas = await r.json();
       if (!disabled && data.rows.length > 0 && data.rows.length <= 128) index = data;
       if (!unchanged()) invalidate();
+      else if (data.largeDecodedCache === true) decoded.setLimit(96 * 1024 * 1024);
     })
     .catch(invalidate));
 }
@@ -184,12 +193,17 @@ function prepareCover(row: Row, level: Level, signal: AbortSignal) {
   if (typeof requestIdleCallback === 'function') requestIdleCallback(start, { timeout: 250 });
   else window.setTimeout(start, 32);
 }
-async function decode(level: Pick<Level, 'key' | 'cols' | 'rows'>, signal: AbortSignal, overview: boolean) {
+async function decode(
+  level: Pick<Level, 'key' | 'cols' | 'rows'>,
+  signal: AbortSignal,
+  overview: boolean,
+  lead = false,
+) {
   const bytes = level.cols * level.rows * 4;
-  if (!decoded.reserve(bytes)) throw Error();
+  if (!decoded.reserve(bytes, lead)) throw Error();
   const image = new Image();
   try {
-    const blob = await requests.run(signal, () =>
+    const fetchImage = () =>
       cache.read(level.key, async () => {
         const res = await fetch(path, {
           method: 'POST',
@@ -198,19 +212,23 @@ async function decode(level: Pick<Level, 'key' | 'cols' | 'rows'>, signal: Abort
           credentials: 'omit',
           cache: 'no-store',
           redirect: 'error',
-          signal: AbortSignal.timeout(8500),
+          signal: lead ? AbortSignal.any([signal, AbortSignal.timeout(1000)]) : AbortSignal.timeout(8500),
         });
         if (!res.ok || res.headers.get('Content-Type') !== 'image/png') throw Error();
-        return res.blob();
-      }),
-    );
+        const blob = await res.blob();
+        if (lead && blob.size > 128 * 1024) throw Error('over preview byte limit');
+        return blob;
+      });
+    const blob = await (lead ? fetchImage() : requests.run(signal, fetchImage));
     if (signal.aborted) throw Error();
-    await work.run(signal, async () => {
+    const load = async () => {
       image.src = URL.createObjectURL(blob);
       await image.decode();
       if (signal.aborted || !unchanged() || level.cols !== image.naturalWidth || level.rows !== image.naturalHeight)
         throw Error();
-    });
+    };
+    await (lead ? load() : work.run(signal, load));
+
     if (signal.aborted || !unchanged()) throw Error();
     return decoded.store(level.key, image, bytes, overview);
   } catch (e) {
@@ -239,6 +257,85 @@ const dormant = { wake: false };
 const updates = new Map<(hitsOnly?: boolean) => void, Element>();
 let task = 0;
 const observers = new Map<Element, { count: number; observer: MutationObserver }>();
+type LeadEntry = { root: Element; frame: HTMLElement; row: Row; sync: (hitsOnly?: boolean) => void };
+const leadEntries = new Set<LeadEntry>();
+const leadPosition = new WeakMap<Element, { x: number; z: number; direction: number }>();
+let leadTimer: ReturnType<typeof setTimeout> | undefined;
+let leadOwner: Element | undefined;
+let leadJob: { abort: AbortController; root: Element; direction: number } | undefined;
+const failedLead = new WeakSet<Level>();
+function warmLeadingPreview(root: Element) {
+  if (
+    !index?.largeDecodedCache ||
+    !unchanged() ||
+    root.closest('[inert], [data-colab-parked]') ||
+    root.hasAttribute('data-colab-tour-mode')
+  )
+    return;
+  const style = root.querySelector<HTMLElement>('[data-view=canvas]')?.style.transform;
+  if (!style) return;
+  const camera = new DOMMatrixReadOnly(style);
+  const before = leadPosition.get(root);
+  const dx = before ? camera.e - before.x : 0;
+  const direction = Math.abs(dx) > 3 ? -Math.sign(dx) : (before?.direction ?? 0);
+  leadPosition.set(root, { x: camera.e, z: camera.a, direction });
+  if (!before || Math.abs(camera.a - before.z) > 0.0001) {
+    if (leadJob?.root === root) leadJob.abort.abort();
+    return;
+  }
+  if (leadJob) {
+    if (leadJob.root !== root || leadJob.direction !== direction) leadJob.abort.abort();
+    return;
+  }
+  const viewport = root.getBoundingClientRect();
+  // Sample nearby signed frames at a bounded cadence, never on every pan
+  // update. One small decoded resource may get ahead of the read.
+  const ahead = Math.min(380, viewport.width * 0.22);
+  let best: { entry: LeadEntry; level: Level; weight: number } | undefined;
+  for (const entry of leadEntries) {
+    if (entry.root !== root || !entry.row.levels.length || !index.rows.includes(entry.row)) continue;
+    const level = entry.row.levels.at(-1)!;
+    if (
+      failedLead.has(level) ||
+      level.zoom * 2 >= camera.a ||
+      level.cols * level.rows * 4 > 1024 * 1024 ||
+      entry.row.levels.some((l) => decoded.peek(l.key))
+    )
+      continue;
+    const rect = entry.frame.getBoundingClientRect();
+    if (!rect.width || rect.bottom <= viewport.top || rect.top >= viewport.bottom) continue;
+    const distance = direction < 0 ? viewport.left - rect.right : rect.left - viewport.right;
+    const visible = rect.left < viewport.right && rect.right > viewport.left;
+    if (!visible && (!direction || distance < 0 || distance > ahead)) continue;
+    const weight = visible ? -1 : distance;
+    if (!best || weight < best.weight) best = { entry, level, weight };
+  }
+  if (!best) return;
+  const { entry, level } = best;
+  const job = { abort: new AbortController(), root, direction };
+  leadJob = job;
+  void decode(level, job.abort.signal, true, true)
+    .then(() => {
+      decoded.release(level.key);
+      if (!job.abort.signal.aborted && leadEntries.has(entry)) entry.sync(true);
+    })
+    .catch(() => {
+      if (!job.abort.signal.aborted) failedLead.add(level);
+    })
+    .finally(() => {
+      if (leadJob === job) leadJob = undefined;
+    });
+}
+function queueLeadingPreview(root: Element) {
+  if (!index?.largeDecodedCache) return;
+  leadOwner = root;
+  if (leadTimer) return;
+  leadTimer = setTimeout(() => {
+    leadTimer = undefined;
+    if (leadOwner) warmLeadingPreview(leadOwner);
+  }, 55);
+}
+
 function observe(root: Element) {
   let entry = observers.get(root);
   if (!entry) {
@@ -267,6 +364,8 @@ function observe(root: Element) {
       root.removeEventListener(CANVAS_MOVED_EVENT, moved);
       root.removeEventListener('wheel', rememberZoom);
       zoomPoints.delete(root);
+      if (leadJob?.root === root) leadJob.abort.abort();
+      if (leadOwner === root) leadOwner = undefined;
       root.removeEventListener('colab-tour-wake', moved, true);
       observers.delete(root);
     }
@@ -278,12 +377,13 @@ function reconcile() {
 function moved(this: Element) {
   // Children mount before the parent's initial Fit transform. Pick up
   // decoded hits now inside that layout commit, before the first paint.
-  // No new work or additional layout reads during ordinary gestures.
+  // The optional small preview lane samples separately from this paint.
   if (this.closest('[data-colab-incoming]')) {
     for (const [sync, root] of updates) if (root === this) sync(true);
   }
   requests.hold(reconcile);
   work.hold(() => {});
+  queueLeadingPreview(this);
 }
 function schedule() {
   if (task) return;
@@ -547,11 +647,15 @@ export function usePhoto(
         .finally(() => window.clearTimeout(fallback));
     };
     enter.current = () => {
-      if (!photo && unchanged() && !root.closest('[data-colab-parked]') && reuse())
-        set({ wake: intent.current, photo });
+      if (!photo && unchanged() && !root.closest('[data-colab-parked]')) {
+        if (row.band) sync(true);
+        else if (reuse()) set({ wake: intent.current, photo });
+      }
     };
     const release = observe(root);
     updates.set(sync, root);
+    const leadEntry = { root, frame: el, row, sync };
+    leadEntries.add(leadEntry);
     const expired = (style = false) => {
       if (index && (!key || row.levels.some((l) => l.key === key)) && (!photo || row.levels.includes(photo.level)))
         return;
@@ -579,6 +683,7 @@ export function usePhoto(
       bandFailure.current = undefined;
       lifetime.abort();
       updates.delete(sync);
+      leadEntries.delete(leadEntry);
       revisions.delete(expired);
       release();
 
@@ -625,7 +730,7 @@ function SharpBand({
     let request: ReturnType<typeof requestAnimationFrame> | undefined;
     let lastTop = 0;
     let direction = 1;
-    const refresh = () => {
+    const refresh = (hitsOnly = false) => {
       const stageRect = stage.getBoundingClientRect(),
         viewport = root.getBoundingClientRect();
       const z = stageRect.width / (stage.offsetWidth || 1);
@@ -677,7 +782,7 @@ function SharpBand({
         }
       if (changed) setPainted([...painted.values()].sort((a, b) => a.strip.y - b.strip.y));
       const missing = [...visible, ...(lead ? [lead] : [])].find((s) => !painted.has(s.key));
-      if (!missing || pending) return;
+      if (hitsOnly || !missing || pending) return;
       const job = { key: missing.key, abort: new AbortController() };
       pending = job;
       void decode(missing, job.abort.signal, false)
@@ -714,6 +819,9 @@ function SharpBand({
     };
     root.addEventListener(CANVAS_MOVED_EVENT, schedule);
     window.addEventListener('resize', schedule);
+    // Lease already decoded sharp detail in the same commit as a warm
+    // canvas return. The settle path still owns fresh requests and decodes.
+    refresh(true);
     schedule();
     return () => {
       life.abort();
@@ -721,10 +829,9 @@ function SharpBand({
       window.removeEventListener('resize', schedule);
       pending?.abort.abort();
       if (request !== undefined) cancelAnimationFrame(request);
-      for (const key of [...painted.keys(), ...trailing]) {
-        if (painted.has(key)) decoded.release(key);
-        decoded.evictUnused(key);
-      }
+      // Mount lifetime is not cache lifetime. Let the common pixel budget
+      // reclaim released strips, instead of discarding a revisit's pixels.
+      for (const key of painted.keys()) decoded.release(key);
     };
   }, [band, image, onFailure]);
   const factor = band.zoom * devicePixelRatio;
