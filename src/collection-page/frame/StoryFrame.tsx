@@ -573,6 +573,36 @@ export function StoryFrame({
     iframeElement.addEventListener(FROZEN_UPDATE, update);
     return () => iframeElement.removeEventListener(FROZEN_UPDATE, update);
   }, [mounted, live, iframeElement, ready, key, src, size, bodyHeight, itemId, acceptUpdate]);
+  // Keep the actual last painted iframe through a viewport replacement and
+  // its retries. HMR has its own same-size cover, and a signed image wins
+  // over either an old viewport or a document that has already left the DOM.
+  const lastReady = useRef<{
+    key: string;
+    src: string;
+    storyId: string;
+    width: number;
+    height: number;
+    live: boolean;
+    globals?: string;
+  }>();
+  const last = lastReady.current;
+  const resizing =
+    near &&
+    !ready &&
+    !slot &&
+    !parkOverview &&
+    !photo?.photo &&
+    last?.storyId === storyId &&
+    last.live === live &&
+    last.globals === globals &&
+    last.src !== src
+      ? last
+      : undefined;
+  useLayoutEffect(() => {
+    if (ready) lastReady.current = { key, src, storyId, width, height: bodyHeight, live, globals };
+    else if (!resizing) lastReady.current = undefined;
+  }, [ready, resizing, key, src, storyId, width, bodyHeight, live, globals]);
+
   const previous = refresh.previous;
   // A parked host can temporarily be the inert handoff surface during
   // decorator teardown. Keep only its existing visible cover, never a boot.
@@ -591,27 +621,30 @@ export function StoryFrame({
     if (previous && !retiring)
       setRefresh((current) => (current.previous === previous ? { serial: current.serial } : current));
   }, [previous, retiring]);
-  const overview = !ready && !failed && !retiring ? photo?.photo : undefined;
+  const outgoingFrame = resizing ?? retiring;
+  const overview = !ready && !failed && !outgoingFrame ? photo?.photo : undefined;
   const outgoing = photo?.previous;
   const prior =
-    visible && near && !failed && !ready && !retiring && !parkOverview && !live && !inspecting ? outgoing : undefined;
+    visible && near && !failed && !ready && !outgoingFrame && !parkOverview && !live && !inspecting
+      ? outgoing
+      : undefined;
   useLayoutEffect(() => {
     if (outgoing && !prior) outgoing.done();
   }, [outgoing, prior]);
   const cover = useProfileCover(
     overview,
     key,
-    visible && !parkOverview && !live && !ready && !failed && !retiring && !prior,
+    visible && !parkOverview && !live && !ready && !failed && !outgoingFrame && !prior,
   );
   const layer = overview ?? prior?.photo ?? cover?.photo;
-  covered.current = !!layer || !!refresh.previous;
+  covered.current = !!layer || !!refresh.previous || !!resizing;
   const incomingPhoto = preparing ? target : overview;
   const renderKey = overlay && signedGeometry?.levels[0]?.key;
   // A declared height, this exact document's last measurement, or compatible signed
   // CSS dimensions can stand in for pixels. Never turn a loose viewport estimate into
   // a rectangle that would promise the wrong size, or cover a usable foreground layer.
   const exactHeight = height ?? measured ?? signedGeometry?.height;
-  const placeholder = !!itemId && !live && !ready && !failed && !retiring && !layer && exactHeight === bodyHeight;
+  const placeholder = !!itemId && !live && !ready && !failed && !outgoingFrame && !layer && exactHeight === bodyHeight;
   useLayoutEffect(() => {
     if (!near || failed || scroll.current?.storyId !== storyId) scroll.current = null;
     if (ready && scroll.current && iframeElement?.contentDocument && iframeElement.src === src) {
@@ -626,6 +659,10 @@ export function StoryFrame({
       iframeElement.inert = false;
     };
   }, [iframeElement, inspecting]);
+  // Inspection cleanup can make the old document interactive again.
+  useLayoutEffect(() => {
+    rootRef.current?.querySelector('[data-story-frame-retained]')?.setAttribute('inert', '');
+  }, [outgoingFrame?.key, iframeElement, inspecting]);
   return (
     <div
       ref={rootRef}
@@ -633,7 +670,7 @@ export function StoryFrame({
       data-colab-in-view={visible ? '' : undefined}
       data-colab-placeholder={placeholder ? '' : undefined}
       data-colab-paint={
-        prior || retiring || cover ? 'updating' : ready || overview ? 'ready' : failed ? 'error' : 'pending'
+        prior || outgoingFrame || cover ? 'updating' : ready || overview ? 'ready' : failed ? 'error' : 'pending'
       }
       onFocusCapture={() => setKeyboardFocus(true)}
       onBlurCapture={(event) => {
@@ -645,8 +682,9 @@ export function StoryFrame({
         title={titles.short}
         fullTitle={titles.full}
         href={storyManagerUrl(storyId, document.baseURI)}
-        width={width}
-        bodyHeight={bodyHeight}
+        width={resizing?.width ?? width}
+        bodyHeight={resizing?.height ?? bodyHeight}
+        retaining={!!resizing}
         note={note}
         live={live}
         inspecting={inspecting}
@@ -686,15 +724,22 @@ export function StoryFrame({
           cover && <PhotoLayer key={cover.photo.row.levels[0]!.key} photo={cover.photo} dpr={cover.dpr} previous />,
           prior && <PhotoLayer key="style" photo={prior.photo} previous />,
         ]}
-        {retiring && (
+        {outgoingFrame && (
           <iframe
-            key={retiring.key}
-            src={retiring.src}
+            key={outgoingFrame.key}
+            src={outgoingFrame.src}
             aria-hidden
             tabIndex={-1}
-            data-colab-retiring=""
+            data-colab-retiring={retiring ? '' : undefined}
+            data-story-frame-retained=""
             title={titles.full}
-            style={{ position: 'absolute', inset: 0, visibility: 'visible', pointerEvents: 'none' }}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              visibility: 'visible',
+              pointerEvents: 'none',
+              filter: resizing ? 'saturate(0.35)' : undefined,
+            }}
             ref={(el) => {
               if (el) {
                 el.inert = true;
@@ -730,6 +775,19 @@ export function StoryFrame({
             src={src}
             title={titles.full}
             data-story-frame-iframe=""
+            aria-hidden={!ready || undefined}
+            style={
+              resizing
+                ? {
+                    position: 'absolute',
+                    inset: 0,
+                    width,
+                    height: bodyHeight,
+                    visibility: 'hidden',
+                    pointerEvents: 'none',
+                  }
+                : undefined
+            }
             tabIndex={live && ready && !inspecting ? undefined : -1}
           />
         )}
