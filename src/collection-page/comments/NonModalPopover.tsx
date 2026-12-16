@@ -44,7 +44,8 @@ interface NonModalPopoverProps {
   clip?: Element | null;
   /** Escape was pressed in it, or a press landed outside it and its anchor (`target`). */
   onClose: (reason: CloseReason, target?: Element) => void;
-  discussion?: boolean;
+  /** The corresponding inline disclosure, available even when the pin card cannot fit. */
+  discussionRow?: React.RefObject<HTMLButtonElement | null>;
   children?: ReactNode;
 }
 
@@ -72,7 +73,8 @@ export function discussionPosition(a: DOMRect, box: DOMRect, right: number, bott
   return { left: a.left > right - a.right ? 12 : Math.max(12, right - box.width), top: y };
 }
 
-export function NonModalPopover({ anchor, ariaLabel, clip, onClose, discussion, children }: NonModalPopoverProps) {
+export function NonModalPopover({ anchor, ariaLabel, clip, onClose, discussionRow, children }: NonModalPopoverProps) {
+  const discussion = !!discussionRow;
   const box = useRef<HTMLDivElement>(null);
   const latestClose = useRef(onClose);
   latestClose.current = onClose;
@@ -84,6 +86,14 @@ export function NonModalPopover({ anchor, ariaLabel, clip, onClose, discussion, 
     const win = doc.defaultView;
     if (!element || !win) return;
     const zoomControls = discussion ? doc.querySelector('[data-colab-canvas-zoom]') : null;
+    // The canvas can cross the card's fit threshold several times during a single reveal.
+    // Follow that transition only for a keyboard-opened pin, while focus is still ours.
+    let owner: HTMLElement | null =
+      discussion && doc.activeElement === anchor && anchor.matches(':focus-visible') ? anchor : null;
+    const releaseFocus = (event: FocusEvent) => {
+      if (event.target !== owner) owner = null;
+    };
+    if (owner) doc.addEventListener('focusin', releaseFocus);
     let frame = 0;
     const place = () => {
       frame = 0;
@@ -109,7 +119,6 @@ export function NonModalPopover({ anchor, ariaLabel, clip, onClose, discussion, 
           element.style.setProperty('--discussion-height', height);
           element.dispatchEvent(new Event('discussion-resize'));
         }
-        if (compact && element.contains(doc.activeElement)) anchor.focus({ preventScroll: true });
       }
       const b = element.getBoundingClientRect();
       const { left, top } = discussion ? discussionPosition(a, b, right, bottom, ceiling) : popoverPosition(a, b, view);
@@ -121,7 +130,31 @@ export function NonModalPopover({ anchor, ariaLabel, clip, onClose, discussion, 
         (area &&
           (Math.max(a.left, area.left) >= Math.min(a.right, area.right) ||
             Math.max(a.top, area.top) >= Math.min(a.bottom, area.bottom)));
-      element.toggleAttribute('data-hidden', compact || !!outside);
+      const hidden = compact || !!outside;
+      const active = doc.activeElement;
+      element.toggleAttribute('data-hidden', hidden);
+      const row = discussionRow?.current;
+      if (
+        !row ||
+        !row.isConnected ||
+        !anchor.isConnected ||
+        row.dataset.colabThreadRow !== anchor.dataset.colabPin ||
+        row.getAttribute('aria-expanded') !== 'true'
+      )
+        return;
+      if (owner !== active) owner = null;
+      if (owner) {
+        const target = hidden ? row : element.querySelector<HTMLElement>('[data-pin-messages]');
+        if (target && target !== owner) {
+          owner = target;
+          target.focus({ preventScroll: true });
+        }
+      } else if (hidden && active instanceof HTMLTextAreaElement && element.contains(active)) {
+        // If the preview disappears mid-edit, keep typing in the same thread and selection.
+        const editor = row.parentElement?.querySelector<HTMLTextAreaElement>('[data-colab-composer="reply"]');
+        editor?.focus({ preventScroll: true });
+        editor?.setSelectionRange(active.selectionStart, active.selectionEnd, active.selectionDirection);
+      }
     };
     const schedule = () => {
       if (!frame) frame = win.requestAnimationFrame(place);
@@ -149,12 +182,13 @@ export function NonModalPopover({ anchor, ariaLabel, clip, onClose, discussion, 
     return () => {
       if (frame) win.cancelAnimationFrame(frame);
       changes.disconnect();
+      doc.removeEventListener('focusin', releaseFocus);
       observer.disconnect();
       doc.removeEventListener('scroll', onScroll, true);
       doc.removeEventListener(CANVAS_MOVED_EVENT, onScroll, true);
       win.removeEventListener('resize', schedule);
     };
-  }, [anchor, doc, clip, discussion]);
+  }, [anchor, doc, clip, discussion, discussionRow]);
 
   // A press outside: the press goes on to its target; the owner decides what closes.
   useEffect(() => {

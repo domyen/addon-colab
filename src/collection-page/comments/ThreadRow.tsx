@@ -458,13 +458,13 @@ export function ThreadRow({ thread, about, expanded, pin, readOnly, onToggle, on
   const reply = useReply(thread.id, drafts, onReply);
   const [saving, setSaving] = useState(false);
   const [showAll, setShowAll] = useState(false);
-  const card = useRef<HTMLLIElement>(null);
+  const row = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!expanded && showAll) setShowAll(false);
   }, [expanded, showAll]);
   const fullThread = () => {
     setShowAll(true);
-    const target = card.current?.querySelector<HTMLElement>('[data-colab-thread-row]');
+    const target = row.current;
     target?.focus({ preventScroll: true });
     const list = target?.closest('[data-colab-thread-list]');
     if (target && list)
@@ -477,15 +477,6 @@ export function ThreadRow({ thread, about, expanded, pin, readOnly, onToggle, on
   const label = resolved ? 'Reopen' : 'Resolve';
   const badge = waitingBadge(thread);
   const region = useId();
-  const panel = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (pin && expanded && pin.ownerDocument.activeElement === pin) {
-      const target = panel.current?.closest('[data-hidden]')
-        ? card.current?.querySelector<HTMLElement>('[data-colab-thread-row]')
-        : panel.current?.querySelector<HTMLElement>('[role="region"]');
-      target?.focus({ preventScroll: true });
-    }
-  }, [pin, expanded]);
   const status = !readOnly && (
     <Action
       type="button"
@@ -513,8 +504,9 @@ export function ThreadRow({ thread, about, expanded, pin, readOnly, onToggle, on
     pin?.focus({ preventScroll: true });
   };
   return (
-    <Card ref={card} data-thread-id={thread.id} data-colab-thread={expanded ? thread.id : undefined}>
+    <Card data-thread-id={thread.id} data-colab-thread={expanded ? thread.id : undefined}>
       <Row
+        ref={row}
         type="button"
         data-colab-thread-row={thread.id}
         data-status={thread.status}
@@ -568,13 +560,13 @@ export function ThreadRow({ thread, about, expanded, pin, readOnly, onToggle, on
               anchor={pin}
               clip={pin.closest('[data-colab-collection-scroller]')}
               ariaLabel={'Discussion on ' + about}
-              discussion
+              discussionRow={row}
               onClose={(reason, target) => {
                 if (reason === 'outside' && target?.closest('[data-colab-thread-sidebar]')) return;
                 onToggle();
               }}
             >
-              <Panel ref={panel} data-colab-discussion={thread.id}>
+              <Panel data-colab-discussion={thread.id}>
                 <div data-discussion-header="">
                   {status}
                   <Action type="button" data-full-thread="" onClick={fullThread}>
