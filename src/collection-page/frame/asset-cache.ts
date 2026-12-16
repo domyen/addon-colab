@@ -44,3 +44,55 @@ export class AssetCache {
     return job;
   }
 }
+
+// Share the decoded resource (and its stable object URL) across canvases. A
+// pinned entry cannot be evicted, including while two mounts briefly overlap.
+// In-flight decodes and idle returns all draw from the same pixel budget.
+export class DecodedImages {
+  private images = new Map<string, { image: HTMLImageElement; bytes: number; users: number }>();
+  private used = 0;
+  constructor(private readonly limit: number) {}
+  reserve(bytes: number) {
+    for (const [key, entry] of this.images) {
+      if (this.used + bytes <= this.limit) break;
+      if (!entry.users) this.remove(key);
+    }
+    if (this.used + bytes > this.limit) return false;
+    this.used += bytes;
+    return true;
+  }
+  discard(bytes: number, url: string) {
+    this.used -= bytes;
+    if (url) URL.revokeObjectURL(url);
+  }
+  remove(key: string) {
+    const e = this.images.get(key);
+    if (!e) return;
+    this.images.delete(key);
+    this.discard(e.bytes, e.image.src);
+  }
+  clear() {
+    for (const key of this.images.keys()) this.remove(key);
+  }
+  acquire(key: string) {
+    const entry = this.images.get(key);
+    if (!entry) return;
+    this.images.delete(key);
+    this.images.set(key, entry);
+    entry.users++;
+    return entry.image.src;
+  }
+  store(key: string, image: HTMLImageElement, bytes: number) {
+    const existing = this.acquire(key);
+    if (existing) {
+      this.discard(bytes, image.src);
+      return existing;
+    }
+    this.images.set(key, { image, bytes, users: 1 });
+    return image.src;
+  }
+  release(key: string) {
+    const entry = this.images.get(key);
+    if (entry) entry.users--;
+  }
+}

@@ -152,15 +152,13 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
       }
       continue;
     }
-    // Keep at most one fully settled, image-backed overview. No active
-    // playback, pending stories or unbounded hidden document set.
+    // Keep at most one small return canvas. A late sibling can yield its
+    // load slot without evicting every ready frame on the same canvas.
     if (
       document.querySelector('meta[name="colab-fit"]') &&
-      other.container.querySelector('[data-colab-photo]') &&
-      !other.container.querySelector(
-        '[data-story-frame-live],[data-inspecting],[data-story-frame-status="queued"],[data-story-frame-status="loading"]',
-      ) &&
-      other.container.querySelectorAll('iframe').length <= 5
+      other.container.querySelector('[data-colab-photo], [data-story-frame-status="ready"]') &&
+      !other.container.querySelector('[data-story-frame-live],[data-inspecting]') &&
+      other.container.querySelectorAll('[data-story-frame-status="ready"] iframe').length <= 5
     )
       limit = 2;
     hide(other);

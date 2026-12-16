@@ -138,7 +138,7 @@ import { type Draft, isTyping, useCommentModeKeys, useThreads } from '../comment
 import { isCollectionParked, onCollectionShown, useParked } from '../parked';
 import { frameSizeKey, readFrameSize, rememberFrameSize } from '../frame/frame-size';
 import { storyFrameUrl } from '../frame/frame-url';
-import { OverviewScope, useOverview, estimate, expire } from '../frame/atlas';
+import { OverviewScope, useOverview, overviewFrame, expire } from '../frame/atlas';
 import { StoryFrame, storyBodyHeight, storyFrameTitles } from '../frame/StoryFrame';
 import { CollectionNameMenu } from './CollectionNameMenu';
 import { CollectionToolbar } from './CollectionToolbar';
@@ -364,7 +364,7 @@ interface ItemActions {
 /** How one item's frame is sized and what its header's viewport menu says. */
 interface ItemViewport {
   sizeKey: string;
-  measuredWidth?: number;
+  hintKey?: string;
   estimatedHeight?: number;
   /** Width the story is laid out at. */
   width: number;
@@ -462,6 +462,11 @@ const CollectionItem = memo(function CollectionItem({
   const [natural, setNatural] = useState<number | undefined>(undefined);
   const height = storyBodyHeight(item.height, natural ?? frame.estimatedHeight);
   useLayoutEffect(() => {
+    if (!frame.hintKey || frame.pending || parked || live) return;
+    const row = overviewFrame(storyFrameUrl(item.storyId, { viewport: frame.global, globals }), frame.width);
+    if (row) rememberFrameSize(frame.hintKey, frame.width, row.height);
+  }, [frame, globals, item.storyId, parked, live]);
+  useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
     const report = () =>
@@ -540,8 +545,8 @@ const CollectionItem = memo(function CollectionItem({
         estimatedHeight={frame.estimatedHeight}
         onMeasure={(height) => {
           setNatural(height);
-          if (!parked && previewWidth === null && temporaryWidth === undefined)
-            rememberFrameSize(frame.sizeKey, width, height);
+          if (!parked && !live && frame.hintKey && previewWidth === null && temporaryWidth === undefined)
+            rememberFrameSize(frame.hintKey, width, height);
         }}
         viewport={frame.global}
         globals={globals}
@@ -707,21 +712,22 @@ export function CollectionPage(props: CollectionPageProps) {
       props.channel.off('colab:overview-expired', expire);
     };
   }, [props.channel]);
-  if (wait) return null;
+
   return (
     <OverviewScope.Provider value={true}>
-      <LoadedPage {...props} />
+      <LoadedPage {...props} manifestPending={wait} />
     </OverviewScope.Provider>
   );
 }
 function LoadedPage({
+  manifestPending,
   collection,
   channel,
   viewports,
   readOnly = false,
   globals,
   onGlobalChange,
-}: CollectionPageProps) {
+}: CollectionPageProps & { manifestPending: boolean }) {
   // Changes this page made, shown until the store's change event brings the collection back.
   const [optimistic, setOptimistic] = useState<{ base: CollectionFile; collection: CollectionFile } | null>(null);
   const parked = useParked(collection.id);
@@ -881,7 +887,7 @@ function LoadedPage({
     previousFrames.current = next;
     return next;
     // frameFor reads exactly these.
-  }, [items, own, collectionChoice, options, collection.id, frameGlobals]);
+  }, [items, own, collectionChoice, options, collection.id, frameGlobals, manifestPending]);
   function frameFor(
     item: StoryItem,
   ): Omit<ItemViewport, 'applyLabel' | 'appliedEverywhere' | 'autoEverywhere' | 'fromStoryFile'> {
@@ -894,18 +900,18 @@ function LoadedPage({
     });
     const fallback = resolveStoryViewport({ story: story ?? undefined, collection: collectionChoice, options });
     const sizeKey = frameSizeKey(collection.id, item.id, item.storyId);
-    const previous = readFrameSize(sizeKey);
+    const width = resolved.width ?? STORY_WIDTH;
+    const path = storyFrameUrl(item.storyId, { viewport: resolved.global, globals: frameGlobals });
+    const signed = overviewFrame(path, width);
+    // Never persist user globals. A signed render carries its own intrinsic
+    // geometry across all collections. Ordinary hints are per item + viewport.
+    const hintKey = frameGlobals ? undefined : sizeKey + JSON.stringify([width, resolved.global]);
+    const previous = hintKey ? readFrameSize(hintKey) : undefined;
     return {
       sizeKey,
-      measuredWidth: previous?.width,
-      estimatedHeight:
-        previous?.height ??
-        estimate(
-          storyFrameUrl(item.storyId, { viewport: resolved.global, globals: frameGlobals }),
-          resolved.width ?? STORY_WIDTH,
-        ) ??
-        resolved.height,
-      width: (story === undefined ? previous?.width : undefined) ?? resolved.width ?? STORY_WIDTH,
+      hintKey,
+      estimatedHeight: signed?.height ?? (previous?.width === width ? previous.height : resolved.height),
+      width,
       global: resolved.global,
       label: resolved.source === 'view' ? undefined : resolved.label,
       type: resolved.key ? typeOf(resolved.key) : resolved.source === 'view' ? undefined : 'custom',
@@ -916,7 +922,7 @@ function LoadedPage({
           : fallback.source === 'collection'
             ? (fallback.label ?? 'Collection')
             : `Auto: ${STORY_WIDTH}px`,
-      pending: story === undefined,
+      pending: manifestPending || (story === undefined && resolved.source !== 'item'),
     };
   }
 
@@ -976,7 +982,10 @@ function LoadedPage({
     lastLayout.current = { sizes, items, boxes: canvasBoxes };
     if (last.sizes !== sizes && last.items === items) canvasRef.current?.preserveAnchor(last.boxes(), positions);
   });
-  const canvasBounds = useCallback(() => boundsOf(canvasLayout.current.boxes()), []);
+  const canvasBounds = useCallback(
+    () => (manifestPending ? undefined : boundsOf(canvasLayout.current.boxes())),
+    [manifestPending],
+  );
   const canvasOrder = useCallback(() => readingOrder(canvasLayout.current.boxes()), []);
   // Stories as they were before a viewport change, while they are still being moved apart (`reflow`).
   const reflow = useRef<Reflow | null>(null);

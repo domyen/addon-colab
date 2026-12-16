@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { AssetCache } from './asset-cache';
+import { AssetCache, DecodedImages } from './asset-cache';
 it('uses a byte limit and touches hits, preserves the most recent across two collections', async () => {
   const cache = new AssetCache(6);
   let n = 0;
@@ -29,4 +29,25 @@ it('shares a pending asset and drops invalidated responses before insertion', as
   cache.clear();
   await expect(a).rejects.toThrow('superseded');
   expect(cache.bytes).toBe(0);
+});
+
+it('keeps the active image while retiring an idle level, then forgets the invalidated revision', () => {
+  const cache = new DecodedImages(8);
+  const put = (key: string) => {
+    expect(cache.reserve(4)).toBe(true);
+    cache.store(key, { src: 'blob:' + key } as HTMLImageElement, 4);
+  };
+  put('shared');
+  expect(cache.acquire('shared')).toBe('blob:shared');
+  cache.release('shared');
+  put('idle');
+  expect(cache.reserve(4)).toBe(false);
+  cache.release('idle');
+  put('next');
+  expect(cache.acquire('idle')).toBeUndefined();
+  expect(cache.acquire('shared')).toBe('blob:shared');
+  cache.remove('shared');
+  expect(cache.acquire('shared')).toBeUndefined();
+  cache.clear();
+  expect(cache.reserve(8)).toBe(true);
 });

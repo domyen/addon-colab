@@ -1,6 +1,6 @@
 import { PassiveWork } from './activity';
 import { matchingRender } from './signature';
-import { AssetCache } from './asset-cache';
+import { AssetCache, DecodedImages } from './asset-cache';
 import React, { useState, useLayoutEffect, type RefObject } from 'react';
 import { CANVAS_MOVED_EVENT } from '../comments/frame-geometry';
 type Level = { key: string; bucket: number; cols: number; rows: number; zoom: number; dx: number; dy: number };
@@ -35,6 +35,7 @@ function unchanged() {
 export function invalidate() {
   if (disabled) return;
   cache.clear();
+  decoded.clear();
   disabled = true;
   index = undefined;
   for (const fn of revisions) fn();
@@ -46,6 +47,7 @@ export function expire(keys: unknown) {
       const next = (keys as Record<string, unknown>)[l.key];
       if (typeof next !== 'string' || !/^[a-f0-9]{64}\.png$/.test(next)) return l;
       cache.remove(l.key);
+      decoded.remove(l.key);
       return { ...l, key: next };
     });
   }
@@ -64,7 +66,8 @@ export function useOverview() {
       credentials: 'omit',
       mode: 'same-origin',
       redirect: 'error',
-      signal: AbortSignal.timeout(1200),
+      // A slow optional manifest must not block ordinary content.
+      signal: AbortSignal.timeout(180),
     })
       .then(async (r) => {
         if (!r.ok || r.headers.get('Content-Type') !== 'application/json') throw Error();
@@ -93,8 +96,10 @@ export function useOverview() {
   }, [should]);
   return should && wait;
 }
-export function estimate(src: string, width: number) {
-  if (index && unchanged()) return matchingRender(index.rows, location.origin, src, width)?.height;
+// Canonical CSS dimensions belong to the signed row. Bucket size and
+// compositor offsets never change frame or pin coordinates.
+export function overviewFrame(src: string, width: number) {
+  if (index && unchanged()) return matchingRender(index.rows, location.origin, src, width);
 }
 type Photo = { row: Row; level: Level; url: string };
 // A project capture can be expensive. Queue before sending the request so
@@ -102,21 +107,11 @@ type Photo = { row: Row; level: Level; url: string };
 // separate, bounded local budget and never queue ahead of an interactive wake.
 const requests = new PassiveWork(1);
 const work = new PassiveWork();
-const loads = new Map<string, () => void>();
-let activeBytes = 0;
-function unload(key: string) {
-  loads.get(key)?.();
-  loads.delete(key);
-}
+const decoded = new DecodedImages(48 * 1024 * 1024);
 async function decode(level: Level, signal: AbortSignal) {
   const bytes = level.cols * level.rows * 4;
-  if (activeBytes + bytes > 48 * 1024 * 1024) throw Error();
-  activeBytes += bytes;
-  let url = '';
-  const release = () => {
-    activeBytes -= bytes;
-    if (url) URL.revokeObjectURL(url);
-  };
+  if (!decoded.reserve(bytes)) throw Error();
+  const image = new Image();
   try {
     const blob = await requests.run(signal, () =>
       cache.read(level.key, async () => {
@@ -135,17 +130,15 @@ async function decode(level: Level, signal: AbortSignal) {
     );
     if (signal.aborted) throw Error();
     await work.run(signal, async () => {
-      url = URL.createObjectURL(blob);
-      const image = new Image();
-      image.src = url;
+      image.src = URL.createObjectURL(blob);
       await image.decode();
       if (signal.aborted || !unchanged() || level.cols !== image.naturalWidth || level.rows !== image.naturalHeight)
         throw Error();
     });
-    loads.set(url, release);
-    return url;
+    if (signal.aborted || !unchanged()) throw Error();
+    return decoded.store(level.key, image, bytes);
   } catch (e) {
-    release();
+    decoded.discard(bytes, image.src);
     throw e;
   }
 }
@@ -228,14 +221,14 @@ export function usePhoto(
     };
     const retire = () => {
       stop();
-      if (photo) unload(photo.url);
+      if (photo) decoded.release(photo.level.key);
       photo = undefined;
     };
     const fail = () => {
       retire();
       set(real);
     };
-    const sync = () => {
+    const sync = (hitsOnly = false) => {
       if (!unchanged() || !row.levels.length) {
         fail();
         return;
@@ -268,6 +261,7 @@ export function usePhoto(
       const level =
         choice && !exact && photo && photo.level.zoom > choice.zoom && z > choice.zoom * 0.86 ? photo.level : choice;
       if (!level) {
+        if (hitsOnly) return;
         fail();
         return;
       }
@@ -286,6 +280,19 @@ export function usePhoto(
       }
       stop();
       key = level.key;
+      // A verified, already decoded URL needs neither an idle interval nor
+      // a loading fallback. Paint it in the same layout commit as the canvas.
+      const hit = decoded.acquire(level.key);
+      if (hit) {
+        if (photo) decoded.release(photo.level.key);
+        photo = { level, url: hit, row };
+        set({ wake, photo });
+        return;
+      }
+      if (hitsOnly) {
+        key = undefined;
+        return;
+      }
       const job = (loading = new AbortController());
       // Cold capture is opportunistic. Never hold content behind a busy
       // renderer and never drop the previous level during a detail upgrade.
@@ -297,10 +304,10 @@ export function usePhoto(
       void decode(level, job.signal)
         .then((url) => {
           if (job.signal.aborted) {
-            unload(url);
+            decoded.release(level.key);
             return;
           }
-          if (photo) unload(photo.url);
+          if (photo) decoded.release(photo.level.key);
           photo = { level, url, row };
           set({ wake: intent.current || neighbor, photo });
         })
@@ -317,6 +324,7 @@ export function usePhoto(
     };
     revisions.add(expired);
 
+    sync(true);
     schedule();
     return () => {
       updates.delete(sync);

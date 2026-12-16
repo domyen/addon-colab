@@ -180,7 +180,9 @@ export function StoryFrame({
   const liveOnly = React.useContext(LiveOnly);
   const classic = useNearViewport(rootRef, !!slot);
   const [load, setLoad] = useState<{ key: string; status: FrameStatus }>({ key: '', status: { kind: 'idle' } });
-  const [measured, setMeasured] = useState<number | undefined>(undefined);
+  const [measurement, setMeasurement] = useState<{ size: string; height: number }>();
+  const size = JSON.stringify([storyId, width, viewport, globals]);
+  const measured = measurement?.size === size ? measurement.height : undefined;
   /** Bumped to reload the iframe (Retry). */
   const [boot, setBoot] = useState(0);
   const [live, setLive] = useState(liveProp);
@@ -264,11 +266,13 @@ export function StoryFrame({
   const keep = readyForTour && retainedTour?.key === key && !retainedTour.signal.aborted;
   const photo = usePhoto(
     rootRef,
-    src,
+    // Keep an existing frozen layer strictly as a noninteractive cover
+    // through the first Live render. Never capture a Live document.
+    live ? storyFrameUrl(storyId, { base: document.baseURI, viewport, globals }) : src,
     width,
     height ?? measured,
-    !!selected || requireReal || !!inspecting || touring,
-    !liveOnly && !slot && !hold && !fit && !live && !boot,
+    live || !!selected || requireReal || !!inspecting || touring,
+    !liveOnly && !slot && !hold && !fit && !boot && !(live && load.key === key && load.status.kind === 'ready'),
   );
   const near = liveOnly
     ? live && load.key === key && load.status.kind === 'ready'
@@ -403,7 +407,7 @@ export function StoryFrame({
           return measureNaturalStoryHeight(previewDoc, iframe);
         },
         (next) => {
-          setMeasured(next);
+          setMeasurement({ size, height: next });
           onMeasureRef.current?.(next);
           publish({ kind: 'ready' });
         },
@@ -475,12 +479,12 @@ export function StoryFrame({
       closePaused?.();
       iframe.removeEventListener('load', attach);
     };
-  }, [mounted, iframeElement, key, fixedHeight, live, src, storyId, width]);
+  }, [mounted, iframeElement, key, fixedHeight, live, src, storyId, width, size]);
 
   const retry = useCallback(() => setBoot((value) => value + 1), []);
 
   const titles = storyFrameTitles(storyId, story);
-  const bodyHeight = storyBodyHeight(height, measured ?? photo?.height ?? estimatedHeight);
+  const bodyHeight = storyBodyHeight(height, measured ?? photo?.height ?? estimatedHeight ?? measurement?.height);
   const ready = status.kind === 'ready';
   const overview = !ready && !failed ? photo?.photo : undefined;
   useLayoutEffect(() => {
