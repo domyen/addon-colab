@@ -314,8 +314,10 @@ export function StoryFrame({
   }, [near, hold, queue, key]);
   useEffect(() => {
     if (!near || hold) return;
-    handleRef.current?.prioritize(focused ? 'focus' : slot || touring ? 'adjacent' : 'visible');
-  }, [focused, touring, slot, near, hold, key, queue]);
+    handleRef.current?.prioritize(
+      focused ? 'focus' : slot || touring ? 'adjacent' : photo?.zoomTarget ? 'zoom' : 'visible',
+    );
+  }, [focused, touring, slot, near, hold, key, queue, photo?.zoomTarget]);
 
   useEffect(() => {
     if (status.kind === 'ready' || status.kind === 'missing' || status.kind === 'error') handleRef.current?.release();

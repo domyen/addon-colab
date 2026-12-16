@@ -9,8 +9,8 @@ interface LoadQueueOptions {
   clearTimer?: (timer: unknown) => void;
 }
 
-export type LoadPriority = 'focus' | 'adjacent' | 'visible';
-const rank = { focus: 0, adjacent: 1, visible: 2 };
+export type LoadPriority = 'focus' | 'adjacent' | 'zoom' | 'visible';
+const rank = { focus: 0, adjacent: 1, zoom: 2, visible: 3 };
 
 export interface LoadHandle {
   prioritize: (priority: LoadPriority) => void;

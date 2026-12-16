@@ -151,7 +151,16 @@ async function decode(level: Level, signal: AbortSignal, overview: boolean) {
     throw e;
   }
 }
-type View = { wake: boolean; photo?: Photo };
+type View = { wake: boolean; photo?: Photo; zoomTarget?: boolean };
+// Read no layout on wheel. The next settled visibility pass already has
+// the frame's projected bounds, including canvas pan and page offsets.
+const zoomPoints = new WeakMap<Element, { x: number; y: number; until: number }>();
+function rememberZoom(this: Element, event: Event) {
+  const wheel = event as WheelEvent;
+  if (wheel.ctrlKey || wheel.metaKey)
+    zoomPoints.set(this, { x: wheel.clientX, y: wheel.clientY, until: performance.now() + 600 });
+  else zoomPoints.delete(this);
+}
 const real = { wake: true };
 const dormant = { wake: false };
 const updates = new Set<() => void>();
@@ -171,6 +180,7 @@ function observe(root: Element) {
     entry = { count: 0, observer };
     observers.set(root, entry);
     root.addEventListener(CANVAS_MOVED_EVENT, moved);
+    root.addEventListener('wheel', rememberZoom, { passive: true });
     root.addEventListener('colab-tour-wake', moved, true);
   }
   entry.count++;
@@ -178,6 +188,8 @@ function observe(root: Element) {
     if (!--entry.count) {
       entry.observer.disconnect();
       root.removeEventListener(CANVAS_MOVED_EVENT, moved);
+      root.removeEventListener('wheel', rememberZoom);
+      zoomPoints.delete(root);
       root.removeEventListener('colab-tour-wake', moved, true);
       observers.delete(root);
     }
@@ -249,10 +261,12 @@ export function usePhoto(
       }
       return false;
     };
-    const wakeWithCover = () => {
+    const wakeWithCover = (zoomTarget = false) => {
       stop();
       if (photo && unchanged() && row.levels.includes(photo.level))
-        set((v) => (v.wake && v.photo === photo ? v : { wake: true, photo }));
+        set((v) =>
+          v.wake && v.photo === photo && v.zoomTarget === zoomTarget ? v : { wake: true, photo, zoomTarget },
+        );
       else fail();
     };
     const sync = (hitsOnly = false) => {
@@ -292,7 +306,16 @@ export function usePhoto(
         // smaller projection as a temporary inert cover. Never fetch it.
         reuse();
         if (hitsOnly && !photo) return;
-        wakeWithCover();
+        const point = zoomPoints.get(root);
+        wakeWithCover(
+          !!point &&
+            !root.hasAttribute('data-colab-tour-mode') &&
+            point.until > performance.now() &&
+            point.x >= b.left &&
+            point.x < b.right &&
+            point.y >= b.top &&
+            point.y < b.bottom,
+        );
         return;
       }
 
@@ -373,6 +396,7 @@ export function usePhoto(
   return row
     ? {
         wake: active || view.wake,
+        zoomTarget: view.photo?.row === row && view.zoomTarget,
         height: row.height,
         photo: unchanged() && view.photo?.row === row && row.levels.includes(view.photo.level) ? view.photo : undefined,
       }
