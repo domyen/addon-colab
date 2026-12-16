@@ -285,11 +285,14 @@ export function StoryFrame({
   // Use hysteresis for already mounted documents, never for issuing new work.
   // A Live document or an active draft must survive a pan outside the canvas.
   const eligible = visible || (started && (classic || live || activeComment || inspecting));
+  // An incoming canvas is inert under the outgoing paint, but may boot
+  // visible stories through the same queue before input ownership changes.
+  const incoming = parkOverview && !!rootRef.current?.closest('[data-colab-incoming]');
   const near = liveOnly
     ? (live || activeComment) && load.key === key && load.status.kind === 'ready'
     : slot
       ? !live && slot.itemId === itemId && slot.storyId === storyId
-      : (eligible && (!parkOverview || readyForTour || live) && (!photo || photo.wake)) || touring || keep;
+      : (eligible && (!parkOverview || incoming || readyForTour || live) && (!photo || photo.wake)) || touring || keep;
   const failed = load.key === key && (load.status.kind === 'error' || load.status.kind === 'missing');
   const status: FrameStatus = !near
     ? { kind: 'idle' }

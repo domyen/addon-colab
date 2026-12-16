@@ -88,6 +88,7 @@ function keepPaint(from: Host, target: string) {
       if (state.cover !== task) return;
       state.cover = undefined;
       clearTimeout(timer);
+      clearTimeout(feedback);
       delete container.dataset.colabHandoff;
       container.style.position = '';
       container.style.zIndex = '';
@@ -97,7 +98,24 @@ function keepPaint(from: Host, target: string) {
       task.dispose?.();
     },
   };
-  const timer = setTimeout(task.stop, 140);
+  const feedback = setTimeout(() => {
+    const label = document.createElement('span');
+    label.textContent = 'Loading collection…';
+    Object.assign(label.style, {
+      position: 'absolute',
+      top: '12px',
+      right: '12px',
+      padding: '6px 10px',
+      background: '#27272a',
+      color: '#fff',
+      borderRadius: '6px',
+      font: '13px system-ui',
+    });
+    shield.appendChild(label);
+  }, 180);
+  // The outgoing view is inert. Always expose a slow or failed destination
+  // so the user can navigate, retry, or pan out of an empty viewport.
+  const timer = setTimeout(task.stop, 1400);
   state.cover = task;
 }
 
@@ -220,8 +238,16 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
   let current = pages.get(key);
   const resume = current?.container.hasAttribute(PARKED_ATTRIBUTE);
   pages.delete(key);
+  const previous = [...pages.values()].at(-1);
   for (const other of pages.values()) {
-    if (protect(other)) {
+    // A draft already protects its own root. It can use the ordinary
+    // previous-page allowance for ready siblings until the next switch.
+    const smallReturn =
+      other === previous &&
+      !!document.querySelector('meta[name="colab-fit"]') &&
+      !!other.container.querySelector('[data-colab-photo], [data-story-frame-status="ready"]') &&
+      other.container.querySelectorAll('[data-story-frame-status="ready"] iframe').length <= 5;
+    if (protect(other) && !smallReturn) {
       hide(other);
       if (!other.protected) {
         other.protected = true;
@@ -232,13 +258,7 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
     }
     // Keep at most one small return canvas. A late sibling can yield its
     // load slot without evicting every ready frame on the same canvas.
-    if (
-      document.querySelector('meta[name="colab-fit"]') &&
-      other.container.querySelector('[data-colab-photo], [data-story-frame-status="ready"]') &&
-      !other.container.querySelector('[data-story-frame-live],[data-inspecting]') &&
-      other.container.querySelectorAll('[data-story-frame-status="ready"] iframe').length <= 5
-    )
-      limit = 2;
+    if (smallReturn && !protect(other)) limit = 2;
     hide(other);
     if (other.slot && !other.slot.signal.aborted) {
       limit = 2;
@@ -289,25 +309,39 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
   if (handoff && !handoff.reveal) {
     container.setAttribute('inert', '');
     container.setAttribute('aria-hidden', 'true');
-    const observer = new MutationObserver(() => {
+    container.dataset.colabIncoming = '';
+    const revealWhenPaintable = () => {
       const shell = container.querySelector(
         '[data-colab-collection-state]:not([data-colab-collection-state="loading"])',
       );
-      if (shell) handoff.stop();
-    });
+      if (!shell) return;
+      if (
+        !shell.querySelector('[data-colab-item]') ||
+        shell.querySelector(
+          '[data-story-frame-status="ready"] iframe, [data-story-frame-status="error"], [data-story-frame-status="missing"]',
+        ) ||
+        Array.from(shell.querySelectorAll<HTMLImageElement>('img[data-colab-photo]')).some(
+          (img) => img.complete && img.naturalWidth,
+        )
+      )
+        handoff.stop();
+    };
+    const observer = new MutationObserver(revealWhenPaintable);
     handoff.reveal = () => {
       observer.disconnect();
+      container.removeEventListener('load', revealWhenPaintable, true);
+      delete container.dataset.colabIncoming;
       if (transition.nextStory === handoff.target) activate();
       else hide(current);
     };
+    container.addEventListener('load', revealWhenPaintable, true);
     observer.observe(container, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['data-colab-collection-state'],
+      attributeFilter: ['data-colab-collection-state', 'data-story-frame-status', 'data-colab-photo'],
     });
-    if (container.querySelector('[data-colab-collection-state]:not([data-colab-collection-state="loading"])'))
-      handoff.stop();
+    revealWhenPaintable();
   } else if (!handoff) activate();
   current.page = page;
   if (current.slot && resume) {
