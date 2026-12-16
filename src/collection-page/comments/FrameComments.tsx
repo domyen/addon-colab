@@ -676,9 +676,11 @@ export const FrameComments = memo(function FrameComments({
       if (!act || !iframe || !layer) return false;
       const hit = hitStory(iframe, layer, point, { exact });
       if (!hit) return false;
+      const rect = hit.measure.layerRect;
+      const draftPoint = { x: (point.x - rect.left) / rect.width, y: (point.y - rect.top) / rect.height };
       if (!hit.element) {
         const offset = hit.storyPoint ? storyOffset(hit.storyPoint, hit.measure.scroll) : undefined;
-        return act.startDraft({ type: 'story', itemId, storyId, ...offset }, storyName);
+        return act.startDraft({ type: 'story', itemId, storyId, ...offset }, storyName, undefined, draftPoint);
       }
       const facts = storyFacts(storyId);
       const target = describeElement(
@@ -690,6 +692,8 @@ export const FrameComments = memo(function FrameComments({
       const started = act.startDraft(
         anchor,
         `${describeTarget({ html: target.html, ...labelFacts(hit.element) })} in ${storyName}`,
+        undefined,
+        draftPoint,
       );
       if (started && !facts) {
         void loadStoryFacts(storyId).then((loaded) => {

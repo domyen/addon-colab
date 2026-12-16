@@ -46,7 +46,8 @@ for (const width of [375, 768]) {
       height: Math.floor(heading.height) - 1,
     };
     const before = await page.screenshot({ clip });
-    await page.mouse.dblclick(target.element.left + 34, target.element.y);
+    const click = { x: target.element.left + 34, y: target.element.y };
+    await page.mouse.dblclick(click.x, click.y);
     for (let i = 0; i < 3; i++) {
       await page.waitForTimeout(90);
       const visible = await page.screenshot({ clip });
@@ -61,7 +62,15 @@ for (const width of [375, 768]) {
       await page.frameLocator('#storybook-preview-iframe').locator('[data-colab-draft]').innerText(),
       /Footer under the list/,
     );
-    assert.equal(await item.locator('[data-colab-draft-pin]').getAttribute('data-state'), 'attached');
+    const pin = item.locator('[data-colab-draft-pin]');
+    assert.equal(await pin.getAttribute('data-state'), 'attached');
+    const box = await pin.boundingBox();
+    // The visible bubble points to the original click, not a distant corner
+    // of its resolved DOM element. The authored element anchor is unchanged.
+    assert.ok(
+      Math.abs(box.x - click.x) <= 1 && Math.abs(box.y + box.height - click.y) <= 1,
+      `${width}px: first draft pin must point at ${JSON.stringify(click)}, got ${JSON.stringify(box)}`,
+    );
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     hold.resolve();

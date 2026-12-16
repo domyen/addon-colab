@@ -24,7 +24,7 @@ export interface Draft {
   anchor: Exclude<Anchor, { type: 'collection' }>;
   /** Stable identity even when the exact DOM can enrich the anchor later. */
   initialAnchor?: Draft['anchor'];
-  /** Normalized point on a frozen image. Keeps the draft pin steady during hydration. */
+  /** Normalized click point on the visible frame. Keeps the draft pin steady while retaining its separate DOM anchor. */
   imagePoint?: { x: number; y: number };
   /** What it is about, in a few words: `button “Delete” in Rows › Keyed`. */
   label: string;
