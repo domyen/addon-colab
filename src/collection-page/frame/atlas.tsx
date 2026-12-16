@@ -1,6 +1,6 @@
 import { PassiveWork } from './activity';
 import { matchingFootprint, matchingRender } from './signature';
-import { coversTop, stripWindow, type NativeStrip } from './strip-window';
+import { coversTop, nearNativeScale, stripWindow, type NativeStrip } from './strip-window';
 import { sharperDecodedTier } from './photo-density';
 import { AssetCache, DecodedImages } from './asset-cache';
 import React, { useState, useLayoutEffect, type RefObject } from 'react';
@@ -526,10 +526,19 @@ export function usePhoto(
     const releaseIdle = () => {
       idleProjections.delete(releaseIdle);
       if (!photo || intent.current || !el.isConnected) return;
-      // A wheel can put this frame back on screen before the next settle.
-      const b = el.getBoundingClientRect(),
-        v = root.getBoundingClientRect();
-      if (b.left < v.right && b.right > v.left && b.top < v.bottom && b.bottom > v.top) return;
+      if (root.closest('[data-colab-incoming], [data-colab-handoff]')) return;
+      if (!root.closest('[data-colab-parked]')) {
+        // A wheel can put this frame back on screen before the next settle.
+        const b = el.getBoundingClientRect(),
+          v = root.getBoundingClientRect();
+        if (b.left < v.right && b.right > v.left && b.top < v.bottom && b.bottom > v.top) return;
+      }
+      // A foreground reservation needs the strip leases back before it
+      // retries. Keep the full-page image underneath even without a cover.
+      if (wantBand) {
+        wantBand = undefined;
+        flushSync(() => present(false));
+      }
       if (photo.cacheKey !== photo.level.key) return;
       const small = compact();
       // Keep the only usable layer. A refused reservation uses the story fallback.
@@ -580,16 +589,10 @@ export function usePhoto(
       if (root.closest('[data-colab-parked]')) {
         stop();
         if (root.closest('[data-colab-handoff]')) return;
-        // After the handoff, release large textures but keep needsStory.
-        // A thumbnail must never displace a retained paused document.
-        wantBand = undefined;
-        if (photo && photo.cacheKey === photo.level.key) {
-          const small = compact();
-          if (small) {
-            decoded.release(photo.cacheKey);
-            photo = small;
-          }
-        }
+        // Keep the actual mounted pixels. A fresh img using a decoded
+        // URL can still paint one frame late on a fast sidebar return.
+        // Foreground pressure can reclaim these leases while parked.
+        if (photo) idleProjections.add(releaseIdle);
         present(false);
         return;
       }
@@ -798,6 +801,7 @@ function SharpBand({
   onPaintable: (band: NativeBand) => void;
 }) {
   const [painted, setPainted] = useState<SharpStrip[]>([]);
+  const [nativeScale, setNativeScale] = useState(false);
   useLayoutEffect(() => {
     const img = image.current;
     const stage = img?.parentElement;
@@ -810,6 +814,7 @@ function SharpBand({
     const factor = band.zoom * devicePixelRatio;
     let pending: { key: string; abort: AbortController } | undefined;
     let request: ReturnType<typeof requestAnimationFrame> | undefined;
+    let sampling: boolean | undefined;
     let lastTop = 0;
     let direction = 1;
     const refresh = (hitsOnly = false) => {
@@ -820,10 +825,15 @@ function SharpBand({
       // have already painted. Reattach those hits immediately on remount.
       const outside = stageRect.right <= viewport.left || stageRect.left >= viewport.right;
       if (!unchanged() || !z) return;
-      if (outside && !hitsOnly) {
+      if (root.closest('[data-colab-parked]') || (outside && !hitsOnly)) {
         pending?.abort.abort();
         pending = undefined;
         return;
+      }
+      const direct = nearNativeScale(z, band.zoom);
+      if (sampling !== direct) {
+        sampling = direct;
+        setNativeScale(direct);
       }
       const top = (viewport.top - stageRect.top) * (factor / z) + band.dy;
       const bottom = (viewport.bottom - stageRect.top) * (factor / z) + band.dy;
@@ -931,6 +941,7 @@ function SharpBand({
         pointerEvents: 'none',
         position: 'absolute',
         maxWidth: 'none',
+        imageRendering: nativeScale ? 'pixelated' : undefined,
         left: -band.dx / factor,
         top: (strip.cropY - band.dy) / factor,
         width: strip.cols / factor,

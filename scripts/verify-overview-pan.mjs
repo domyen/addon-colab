@@ -4,6 +4,7 @@
 // Requires a matching 2x provider including a native 768px frame.
 // PAN_VERIFY_SCHEME=dark and PAN_VERIFY_ZOOM=0.523 select the regional case.
 // PAN_VERIFY_BURST=1 primes every body before a fast uninterrupted reversal.
+// PAN_VERIFY_RETURN=<other collection id> also checks two sidebar round trips.
 // Set PAN_VERIFY_HEADED=1 when the approved browser identity requires it.
 // Observations are browser rAF samples, not physical input or display latency.
 import assert from 'node:assert/strict';
@@ -18,6 +19,8 @@ const zoom = Number(process.env.PAN_VERIFY_ZOOM ?? 0.26);
 const scheme = process.env.PAN_VERIFY_SCHEME ?? 'light';
 assert.ok([0.26, 0.523].includes(zoom) && ['light', 'dark'].includes(scheme));
 const burst = process.env.PAN_VERIFY_BURST === '1';
+const away = process.env.PAN_VERIFY_RETURN;
+if (away) assert.ok(burst && away !== id && /^[\w-]+$/.test(away));
 const browser = await chromium.launch({
   executablePath: process.env.CHROME,
   headless: process.env.PAN_VERIFY_HEADED !== '1',
@@ -105,7 +108,20 @@ try {
         invalid = 0,
         firstSampleMs,
         reason;
+      let parked = false,
+        returns = 0;
       function sample() {
+        // Follow the same root and document across sidebar navigation.
+        // Start checking again on the first frame that can own input.
+        if (root.closest('[data-colab-kept][inert], [data-colab-parked]')) {
+          parked = true;
+          frame = requestAnimationFrame(sample);
+          return;
+        }
+        if (parked) {
+          returns++;
+          parked = false;
+        }
         const clip = root.getBoundingClientRect();
         const scale = new DOMMatrix(root.querySelector('[data-view=canvas]').style.transform).a;
         if (!root.isConnected || !visible(root) || Math.abs(zoom - scale) > 0.0001) {
@@ -219,7 +235,7 @@ try {
         },
         stop() {
           cancelAnimationFrame(frame);
-          return { samples, invalid, reason, firstSampleMs, stats };
+          return { samples, invalid, reason, firstSampleMs, stats, returns };
         },
         ready() {
           const clip = root.getBoundingClientRect();
@@ -355,6 +371,23 @@ try {
     }
     await delay(2300);
   }
+  if (away) {
+    const visit = async (key) => {
+      await page
+        .locator('[data-item-id="colab-collection-' + key + '--collection"]')
+        .first()
+        .click();
+      await page
+        .frameLocator('#storybook-preview-iframe')
+        .locator('[data-colab-kept="' + key + '"]:not([inert]) [data-colab-canvas]')
+        .waitFor({ timeout: 6500 });
+      await delay(250);
+    };
+    for (let i = 0; i < 2; i++) {
+      await visit(away);
+      await visit(id);
+    }
+  }
   const result = await probe.evaluate((p) => p.stop());
   const { invalid, stats } = result;
   console.log(
@@ -368,6 +401,7 @@ try {
       ...result,
     }),
   );
+  if (away) assert.equal(result.returns, 2, 'Lost the original warm canvas across sidebar switches');
   assert.equal(invalid, 0, 'The canvas, signature or zoom changed');
   assert.ok(
     stats.every((s) => s.visits),

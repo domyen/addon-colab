@@ -40,3 +40,11 @@ export function coversTop(
   if (bottom <= Math.max(stage.top, viewport.top)) return false;
   return (bottom - stage.top) * ((crop.zoom * dpr) / zoom) + crop.dy <= crop.rows;
 }
+
+// Text in the approved raster is already anti-aliased. Avoid a second
+// blur at almost 1:1 (at most one extra source pixel per 250). Scaling
+// farther down needs filtering, and magnification still needs a story.
+export function nearNativeScale(zoom: number, sourceZoom: number) {
+  const ratio = zoom / sourceZoom;
+  return sourceZoom > 0 && ratio >= 0.996 && ratio <= 1.000001;
+}

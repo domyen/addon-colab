@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { coversTop, stripWindow } from './strip-window';
+import { coversTop, nearNativeScale, stripWindow } from './strip-window';
 
 const strips = Array.from({ length: 8 }, (_, i) => ({
   key: String(i),
@@ -32,4 +32,13 @@ it('requires physical coverage of the entire visible stage at the restored zoom 
   expect(coversTop(crop, 0.53, 2, stage, viewport)).toBe(false);
   expect(coversTop(crop, 0.523, 2, { ...stage, top: 1100 }, viewport)).toBe(false);
   expect(coversTop(crop, 0.523, 2, { ...stage, top: -1200 }, viewport)).toBe(false);
+});
+
+it('preserves native type edges only for near one-to-one downsampling', () => {
+  expect(nearNativeScale(0.523, 0.525)).toBe(true);
+  expect(nearNativeScale(0.25999999, 0.26)).toBe(true);
+  expect(nearNativeScale(0.52, 0.525)).toBe(false);
+  expect(nearNativeScale(0.526, 0.525)).toBe(false);
+  expect(nearNativeScale(0.523, 0.26)).toBe(false);
+  expect(nearNativeScale(0, 0)).toBe(false);
 });
