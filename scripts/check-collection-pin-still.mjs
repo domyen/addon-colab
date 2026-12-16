@@ -1,3 +1,4 @@
+import { recordPage } from './canvas-evidence.mjs';
 // A local atlas stub serves a screenshot of the actual fixture. Both orders use the real
 // renderer, and neither branch may synthesize a click in the underlying story.
 import assert from 'node:assert/strict';
@@ -15,6 +16,7 @@ try {
   for (const postFirst of [true, false]) {
     await writeCommentCollection({ view: 'canvas', items: [item] });
     const page = await browser.newPage({ viewport: { width: 1520, height: 960 }, deviceScaleFactor: 2 });
+    await recordPage(page);
     const hold = Promise.withResolvers();
 
     try {

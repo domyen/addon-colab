@@ -1,3 +1,4 @@
+import { recordPage } from './canvas-evidence.mjs';
 // Run pnpm check:browser collection-pin-point. Only the runner's disposable collection is written.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
@@ -19,6 +20,7 @@ try {
   ]) {
     await writeCommentCollection({ view: 'canvas', items: [item] });
     const page = await browser.newPage({ viewport: { width: 1520, height: 960 }, deviceScaleFactor: 2 });
+    await recordPage(page);
     page.setDefaultTimeout(8500);
     try {
       await page.addInitScript(

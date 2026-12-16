@@ -1,6 +1,7 @@
 // pnpm check:browser collection-pin-focus. The optional --reply-preview mode only reads
 // the already seeded Reply preview story at $SB, and never writes collection files.
 import { strict as assert } from 'node:assert';
+import { recordPage } from './canvas-evidence.mjs';
 import { launch, SB } from './check-lib.mjs';
 
 const existing = process.argv.includes('--reply-preview');
@@ -37,6 +38,7 @@ const { browser } = await launch({ dpr: 1 });
 try {
   for (const width of [860, 960, 1090]) {
     const page = await browser.newPage({ viewport: { width, height: 540 } });
+    if (!existing) await recordPage(page);
     page.setDefaultTimeout(8000);
     await page.goto(url);
     const f = page.frameLocator('#storybook-preview-iframe');

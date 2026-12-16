@@ -1,0 +1,58 @@
+// Exact filenames are intentional. A removed check must never become a passing filter.
+export const cases = [
+  ['OPEN-01', 'frame-geometry'],
+  ['OPEN-02', 'progress'],
+  ['KEY-02-GUTTER', 'resize-gutters'],
+  ['PAN-03_KEY-02-EDGE', 'gestures'],
+  ['PAN-03', 'live-zoom'],
+  ['PIX-04', 'frame-scrollbars'],
+  ['PIN-01', 'comment-handoff'],
+  ['PIN-02-POINT', 'pin-still'],
+  ['PIN-05', 'pin-point'],
+  ['PIN-03_KEY-01', 'comments-fixes'],
+  ['PIN-03-INLINE', 'reply-retention'],
+  ['PIN-04_KEY-01', 'inline-threads'],
+  ['PIN-04', 'threads'],
+  ['KEY-01', 'pin-focus'],
+  ['RET-04', 'frame-links'],
+  ['RET-04', 'return'],
+  ['RET-05', 'frame-refresh'],
+  ['RET-05_KEY-01', 'title-inspection'],
+  ['RET-05', 'live-inspect'],
+  ['RET-06-SESSION', 'tour'],
+  ['RET-06', 'guidance'],
+  ['KEY-02-SNAP', 'snap'],
+  ['SIZE-01', 'viewport-menu'],
+].map(([id, name]) => ({ id, name: 'check-collection-' + name + '.mjs' }));
+cases.push(
+  { id: 'OPEN-00_OPEN-03_LIVE-01_RET-01_RET-02_RET-03_PIX-03-MEDIA', name: 'canvas-transitions.mjs' },
+  ...[
+    ['light', 0.26, '48'],
+    ['light', 0.26, '96'],
+    ['light', 0.523, '48'],
+    ['light', 0.523, '96'],
+    ['dark', 0.26, '96'],
+    ['dark', 0.523, '96'],
+    ['light', 0.523, 'overflow'],
+  ].map(([scheme, zoom, budget]) => ({
+    id: 'PAN-01_PAN-02_PIX-01_PIX-02_' + scheme + '-' + zoom + '-' + budget,
+    name: 'verify-visual-continuity.mjs',
+    args: ['fixed', '7166', String(zoom), scheme, '--generated', budget],
+  })),
+  ...['light', 'dark'].map((scheme) => ({
+    id: 'PAN-04_' + scheme,
+    name: 'verify-visual-continuity.mjs',
+    args: ['mixed', '7166', '0.523', scheme, '--generated'],
+  })),
+  { id: 'PAN-04_cold', name: 'verify-visual-continuity.mjs', args: ['cold', '316', '0.87', 'light', '--generated'] },
+  {
+    id: 'PAN-04_pressure',
+    name: 'verify-visual-continuity.mjs',
+    args: ['fixed', '990', '0.94', 'dark', '--generated'],
+  },
+  {
+    id: 'PAN-04_pressure-returns',
+    name: 'verify-visual-continuity.mjs',
+    args: ['fixed', '990', '0.94', 'dark', '--generated', 'high-returns'],
+  },
+);

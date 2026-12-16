@@ -45,6 +45,7 @@ try {
   await page.waitForTimeout(3200);
   assert.ok(!(await highlighted(frames.nth(1).frameLocator('iframe'))));
   assert.deepEqual(readCollection(), before);
+  console.log('CANVAS_GUIDE_COMPLETE');
 } finally {
   await browser.close();
 }

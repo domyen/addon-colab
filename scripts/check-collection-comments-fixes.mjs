@@ -328,6 +328,9 @@ try {
       made.body === 'Whole story, from the keyboard',
     made,
   );
+  // The file write precedes the channel acknowledgement. The editor owns
+  // focus through confirmation, then the next keyboard pick can begin.
+  await composer.waitFor({ state: 'detached', timeout: 5000 });
   await preview.locator('[data-colab-comment-surface="tall"]').focus();
   await page.keyboard.press(' ');
   await composer.waitFor({ timeout: 5000 });

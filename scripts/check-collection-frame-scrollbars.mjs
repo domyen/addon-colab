@@ -1,4 +1,5 @@
 // PIX-04. Playwright normally hides the classic scrollbars needed to expose this regression.
+import { recordPage } from './canvas-evidence.mjs';
 import { chromium } from 'playwright-core';
 import { check, CHROME, done } from './check-lib.mjs';
 import { COLLECTION_URL, waitForCollection } from './collection-lib.mjs';
@@ -62,6 +63,7 @@ try {
       ],
     });
     const page = await browser.newPage({ deviceScaleFactor: dpr, viewport: { width: 1800, height: 1040 } });
+    await recordPage(page);
     await page.addInitScript(
       (zoom) =>
         globalThis.sessionStorage.setItem(
