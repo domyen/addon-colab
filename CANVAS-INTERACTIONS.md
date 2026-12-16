@@ -39,6 +39,8 @@ Repeat A → B → A and A → B → C before mount, between visibility checks a
 3. **Retarget.** Disconnect the abandoned observer, load listener and animation callbacks. Reset status and deadline. Keep the original cover if B never appeared. A reversal to the incumbent restores ownership before removing its shield. A late mount, cleanup or timeout must never activate another host. Resume a warm page with compatible decoded detail in its first visible frame. In-document Back follows the same rules. Record a changed preview document or time origin as a **native reload** separately. It discards the in-document handoff and decoded cache.
 4. **Release.** If no content qualifies within 1.4 seconds, expose the current destination for navigation, retry or panning out of an empty viewport. Record the timeout separately from first useful pixels.
 
+During a rapid switch, the manager retargets the existing cover before the next paint. The abandoned canvas stays parked and neither canvas accepts input under the shield. If Storybook aborts a collection mid-mount after the target changes, cleanup waits up to 200 ms for that render to leave its rendering phase. Images, play functions and the next render do not extend the wait. Storybook can still reload the document if the render stalls. This cleanup limit is separate from the 1.4-second cover deadline.
+
 [Handoff](src/collection-page/keep-alive.tsx) uses `SET_CURRENT_STORY`, the current cover, target story, host map and `data-colab-incoming`. [Parking](src/collection-page/parked.ts) gates keyboard and selection effects independently of the shield. Visit and revision are trace identities here. The handoff does not provide a general render-version token.
 
 ### Scope and clocks
