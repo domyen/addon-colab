@@ -951,6 +951,16 @@ function LoadedPage({
     if (changed) bumpPending();
   }, [collection]);
   useEffect(() => () => cancelAnimationFrame(sizeFrame.current ?? 0), []);
+  // A note can wrap. Use the actual header + note measurements reported
+  // by child layout effects before painting the first automatic row layout.
+  // Subsequent resizes still coalesce through the observer's animation frame.
+  useLayoutEffect(() => {
+    if (sizes.size || !items.some((item) => item.note) || !items.some((item) => !item.position)) return;
+    if (!measuredSizes.current.size || sizeFrame.current === undefined) return;
+    cancelAnimationFrame(sizeFrame.current);
+    sizeFrame.current = undefined;
+    setSizes(new Map(measuredSizes.current));
+  }, [items, sizes]);
   const sizeOf = (item: StoryItem): Size =>
     sizes.get(frames.get(item.id)!.sizeKey) ?? {
       width: (temporary.widths.get(item.id) ?? frames.get(item.id)?.width ?? STORY_WIDTH) + FRAME_BORDER,

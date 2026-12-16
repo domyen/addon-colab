@@ -75,7 +75,6 @@ const Hit = styled.div(({ theme }) => ({
   position: 'absolute',
   left: 0,
   right: 0,
-
   zIndex: 2,
   cursor: 'ns-resize',
   touchAction: 'none',
@@ -84,6 +83,7 @@ const Hit = styled.div(({ theme }) => ({
   '&::after': {
     content: '""',
     position: 'absolute',
+    pointerEvents: 'none',
     top: '50%',
     left: '50%',
     width: `calc(32px * var(--colab-unzoom, 1))`,
