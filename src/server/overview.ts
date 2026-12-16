@@ -7,7 +7,7 @@ import type { Options } from 'storybook/internal/types';
 import type { DevServerApp } from './mcp/dev-server';
 import { storyFrameUrl } from '../collection-page/frame/frame-url';
 
-export type Projection = { zoom: number; dx: number; dy: number };
+export type Projection = { zoom: number; dx: number; dy: number; bucket?: number };
 export type OverviewFrame = {
   storyId: string;
   width: number;
@@ -50,16 +50,25 @@ export function enabled(o: Settings) {
 }
 const hash = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const positive = (x: number) => Number.isSafeInteger(x) && x > 0;
-export function projection(width: number, height: number, dpr: number, { zoom, dx, dy }: Projection) {
+export function projection(width: number, height: number, dpr: number, { zoom, dx, dy, bucket }: Projection) {
   if (
     !positive(width) ||
     !positive(height) ||
     !(dpr > 0 && dpr <= 4 && zoom > 0 && zoom <= 1 && dx >= 0 && dx < 1 && dy >= 0 && dy < 1)
   )
     return;
-  const cols = Math.ceil(width * dpr * zoom + dx),
+  const projected = Math.ceil(width * dpr * zoom + dx);
+  const cols = bucket ?? projected,
     rows = Math.ceil(height * dpr * zoom + dy);
-  if (cols > 1024 || rows > 8192 || cols * rows > 4 * 1024 * 1024) return;
+  if (
+    !positive(cols) ||
+    cols < projected ||
+    cols > projected * 2 ||
+    cols > 1024 ||
+    rows > 8192 ||
+    cols * rows > 4 * 1024 * 1024
+  )
+    return;
   return { cols, rows, zoom, dx, dy, bucket: cols };
 }
 
@@ -136,14 +145,14 @@ export function createOverview(
     const { width, height, path } = row;
     const { cols, rows, zoom, dx, dy } = level;
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), 2500);
+    const timer = setTimeout(() => abort.abort(), 8000);
     const job = Promise.resolve()
       .then(() =>
         provider.capture({
           url: origin + path,
           width,
           height,
-          level: { zoom, dx, dy },
+          level: { zoom, dx, dy, bucket: cols },
           cols,
           rows,
           key,

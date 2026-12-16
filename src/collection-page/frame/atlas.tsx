@@ -97,6 +97,10 @@ export function estimate(src: string, width: number) {
   if (index && unchanged()) return matchingRender(index.rows, location.origin, src, width)?.height;
 }
 type Photo = { row: Row; level: Level; url: string };
+// A project capture can be expensive. Queue before sending the request so
+// that pan or a new tour destination can still retire it. Decodes share a
+// separate, bounded local budget and never queue ahead of an interactive wake.
+const requests = new PassiveWork(1);
 const work = new PassiveWork();
 const loads = new Map<string, () => void>();
 let activeBytes = 0;
@@ -114,7 +118,7 @@ async function decode(level: Level, signal: AbortSignal) {
     if (url) URL.revokeObjectURL(url);
   };
   try {
-    const blob = await work.run(signal, () =>
+    const blob = await requests.run(signal, () =>
       cache.read(level.key, async () => {
         const res = await fetch(path, {
           method: 'POST',
@@ -123,7 +127,7 @@ async function decode(level: Level, signal: AbortSignal) {
           credentials: 'omit',
           cache: 'no-store',
           redirect: 'error',
-          signal: AbortSignal.timeout(2000),
+          signal: AbortSignal.timeout(8500),
         });
         if (!res.ok || res.headers.get('Content-Type') !== 'image/png') throw Error();
         return res.blob();
@@ -181,7 +185,8 @@ function reconcile() {
   for (const fn of updates) fn();
 }
 function moved() {
-  work.hold(reconcile);
+  requests.hold(reconcile);
+  work.hold(() => {});
 }
 function schedule() {
   if (task) return;
@@ -282,6 +287,13 @@ export function usePhoto(
       stop();
       key = level.key;
       const job = (loading = new AbortController());
+      // Cold capture is opportunistic. Never hold content behind a busy
+      // renderer and never drop the previous level during a detail upgrade.
+      const fallback = !photo
+        ? window.setTimeout(() => {
+            if (!job.signal.aborted) set(real);
+          }, 180)
+        : undefined;
       void decode(level, job.signal)
         .then((url) => {
           if (job.signal.aborted) {
@@ -294,7 +306,8 @@ export function usePhoto(
         })
         .catch(() => {
           if (!job.signal.aborted) fail();
-        });
+        })
+        .finally(() => window.clearTimeout(fallback));
     };
     const release = observe(root);
     updates.add(sync);
