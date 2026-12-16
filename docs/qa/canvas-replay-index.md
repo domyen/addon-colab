@@ -111,6 +111,14 @@ Run [collection-gestures](../../scripts/check-collection-gestures.mjs) at DPR 1 
 2. At 100% zoom place a Live button 2 CSS px from the iframe’s right edge, 3 px from the top. At vertical center press 2 px inside the button’s right edge, **4 px inside the frame**. Verify the parent hit is the iframe and the child hit is the button. Require one activation, no draft, resize or camera movement, then exactly one further activation on Space.
 3. Press the center of the full 12 screen px exterior width rail and drag outward. Require a width preview and no child activation. Escape must restore the previous width. Retain the keyboard slider and drag checks in `collection-canvas-width`.
 
+### KEY-02-GUTTER
+
+Run [collection-resize-gutters](../../scripts/check-collection-resize-gutters.mjs) with KEY-02-EDGE and KEY-02-SNAP. Repeat on a disposable copy of the signed 19-item row in dark mode at DPR 2, normal motion, 1680 × 1030 and Fit (0.1). Start cold. Preserve the review digest.
+
+1. Abort only the first Marketing Header desktop iframe document in the test browser. Wait for its 1200 × 73 CSS px error body beside the tall Enterprise frame. Record the camera and rectangles in one coordinate system. At this scale a 40-unit gap is four CSS pixels. At Retry’s center record the manager hit, preview hit stack and nearest owning item before any attempted click. A neighboring width or corner handle above the button fails even if a later zoom makes Retry usable.
+2. Click Retry once without forcing, moving the camera or changing selection in setup. Require one replacement document, the expected rendered child, identical body dimensions and no resize, draft or selection on the neighbor. Check every visible left and right body edge and every adjacent handle rectangle before and after. Preserve both crops and log all 19 source types.
+3. Exercise a staggered row, a short neighbor below and flush edges. The outward grips must stay inside available space. Where there is no gap, a visible header grip must own its own center, accept keyboard width changes and leave the saved width untouched. At wide spacing check the full 12 px rail, Alt, Escape, pointer capture and 200% snap again. Check touch and keyboard access independently.
+
 ### KEY-02-SNAP
 
 Run [collection-snap](../../scripts/check-collection-snap.mjs) alongside [viewport-menu](../../scripts/check-collection-viewport-menu.mjs). Keep three distinct outcomes.

@@ -104,6 +104,7 @@ import { CanvasZoomControls } from '../canvas/CanvasZoomControls';
 import { useCanvasBackground } from '../canvas/canvas-background';
 import { TemporaryWidth } from '../canvas/TemporaryWidth';
 import { SnapGuides } from '../canvas/SnapGuides';
+import { resizeSpace } from '../canvas/resize-space';
 import { WidthHandle } from '../canvas/WidthHandle';
 import { HeightHandle } from '../canvas/HeightHandle';
 import { CornerHandle } from '../canvas/CornerHandle';
@@ -160,6 +161,7 @@ import { FRAME_BORDER, STORY_WIDTH } from './collection-layout';
 
 /** The title bar's minimum height, before the item's ResizeObserver reports its actual size. */
 const HEADER_HEIGHT = 28;
+const RESIZE_TAB = 24;
 /**
  * How long after a viewport is chosen (for one story, or "Apply to all stories") stories are moved out
  * of each other's way as they take their new sizes (they reload, so their heights settle a moment
@@ -334,10 +336,24 @@ const Item = styled.div(({ theme }) => ({
     {
       '& [data-status]': { visibility: 'hidden', pointerEvents: 'none' },
     },
+  // When two boxes touch there is no gutter to grab. Reserve a tab in this item's
+  // header, keeping the same focused slider and pointer capture across layout changes.
+  '&[data-tight-right] > [data-colab-width-handle], &[data-tight-below] > [data-colab-height-handle], &[data-tight-corner] > [data-colab-corner-handle]':
+    {
+      top: 0,
+      bottom: 'auto',
+      right: 'auto',
+      width: RESIZE_TAB,
+      height: HEADER_HEIGHT,
+      '&::after': { opacity: 1, '--colab-unzoom': 1 },
+    },
+  '&[data-tight-right] > [data-colab-width-handle]': { left: 0 },
+  '&[data-tight-below] > [data-colab-height-handle]': { left: 'var(--colab-below-tab)' },
+  '&[data-tight-corner] > [data-colab-corner-handle]': { left: 'var(--colab-corner-tab)' },
   '&:focus-within, &[data-selected]': { zIndex: 1 },
   '&[data-moving]': { zIndex: 2, cursor: 'grabbing' },
   '&[data-moving] [data-story-frame] > header, &[data-moving] [data-story-frame-title]': { cursor: 'grabbing' },
-  '& [data-story-frame] > header': { cursor: 'grab', userSelect: 'none' },
+  '& [data-story-frame] > header': { cursor: 'grab', userSelect: 'none', paddingLeft: 'var(--colab-grip-inset)' },
   '& [data-story-frame] > header button': { cursor: 'pointer' },
   '& [data-story-frame-title]': { cursor: 'grab', WebkitUserDrag: 'none' },
   '[data-colab-canvas]:not([data-space],[data-panning],[data-selecting],[data-interacting]) &:has([data-story-frame-title]:hover) [data-story-frame]':
@@ -518,7 +534,7 @@ interface ItemViewport {
   fromStoryFile: number;
 }
 
-interface CollectionItemProps {
+interface CollectionItemProps extends ReturnType<typeof resizeSpace> {
   item: StoryItem;
   /** Where the story is drawn (its stored, pending, dragged or made-up position). */
   position: Position;
@@ -556,6 +572,9 @@ function sameItemViewport(a: ItemViewport, b: ItemViewport): boolean {
 }
 
 const CollectionItem = memo(function CollectionItem({
+  right,
+  below,
+  corner,
   item,
   position,
   moving = false,
@@ -598,9 +617,14 @@ const CollectionItem = memo(function CollectionItem({
     observer.observe(element);
     return () => observer.disconnect();
   }, [frame.sizeKey, actions]);
+  const belowTab = right === 0 ? RESIZE_TAB : 0;
+  const cornerTab = belowTab + (below === 0 ? RESIZE_TAB : 0);
   return (
     <Item
       ref={ref}
+      data-tight-right={right === 0 ? '' : undefined}
+      data-tight-below={below === 0 ? '' : undefined}
+      data-tight-corner={corner === 0 ? '' : undefined}
       data-colab-item={item.id}
       data-colab-has-draft={draft?.text.trim() ? '' : undefined}
       data-colab-item-story={item.storyId}
@@ -608,7 +632,16 @@ const CollectionItem = memo(function CollectionItem({
       data-read-only={readOnly ? '' : undefined}
       data-selected={selected ? '' : undefined}
       data-colab-position={`${position.x},${position.y}`}
-      style={{ left: position.x, top: position.y }}
+      style={{
+        left: position.x,
+        top: position.y,
+        ['--colab-right-room' as string]: right + 'px',
+        ['--colab-below-room' as string]: below + 'px',
+        ['--colab-corner-room' as string]: corner + 'px',
+        ['--colab-below-tab' as string]: belowTab + 'px',
+        ['--colab-corner-tab' as string]: cornerTab + 'px',
+        ['--colab-grip-inset' as string]: (readOnly ? 0 : cornerTab + (corner === 0 ? RESIZE_TAB : 0)) + 'px',
+      }}
       data-inspecting={inspecting ? '' : undefined}
       onKeyDownCapture={(event) => {
         if (
@@ -1834,6 +1867,8 @@ function LoadedPage({
     collection.id,
   );
 
+  const boxes = canvasBoxes();
+  const room = new Map(boxes.map((box) => [box.id, resizeSpace(box, boxes)]));
   const renderItem = (id: string) => {
     const entry = byId.get(id);
     if (!entry) return null;
@@ -1843,6 +1878,7 @@ function LoadedPage({
         key={frames.get(id)!.sizeKey}
         item={item}
         position={positions.get(id)!}
+        {...room.get(id)!}
         moving={drag?.itemId === id}
         selected={selection.includes(id)}
         frame={frames.get(id)!}

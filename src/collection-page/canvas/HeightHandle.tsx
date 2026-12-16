@@ -75,6 +75,8 @@ const Hit = styled.div(({ theme }) => ({
   position: 'absolute',
   left: 0,
   right: 0,
+  top: '100%',
+  height: `min(var(--colab-below-room, 100%), ${HANDLE}px * var(--colab-unzoom, 1))`,
   zIndex: 2,
   cursor: 'ns-resize',
   touchAction: 'none',
@@ -86,8 +88,8 @@ const Hit = styled.div(({ theme }) => ({
     pointerEvents: 'none',
     top: '50%',
     left: '50%',
-    width: `calc(32px * var(--colab-unzoom, 1))`,
-    height: `calc(4px * var(--colab-unzoom, 1))`,
+    width: 'min(100%, 32px * var(--colab-unzoom, 1))',
+    height: 'min(100%, 4px * var(--colab-unzoom, 1))',
     transform: 'translate(-50%, -50%)',
     borderRadius: `calc(2px * var(--colab-unzoom, 1))`,
     background: theme.color.mediumdark,
@@ -214,9 +216,6 @@ export function HeightHandle({
   };
 
   const shown = active ?? { height };
-  // Keep the centre of a short preview selectable even at overview scale.
-  // Centre the hit strip on the bottom edge, with at most 20% inside.
-  const half = `min(${shown.height / 5}px, calc(${HANDLE / 2}px * var(--colab-unzoom, 1)))`;
   return (
     <Hit
       role="slider"
@@ -230,7 +229,6 @@ export function HeightHandle({
       aria-keyshortcuts="ArrowUp ArrowDown Home"
       title="Drag to set this story's height (Alt: no snapping). Arrow keys: 10px, Shift: 50px, Home or double-click: fit the story"
       data-colab-height-handle=""
-      style={{ bottom: `calc(-1 * ${half})`, height: `calc(2 * ${half})` }}
       data-active={active ? '' : undefined}
       onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}
