@@ -621,7 +621,9 @@ const CollectionItem = memo(function CollectionItem({
         ) {
           event.preventDefault();
           event.stopPropagation();
-          if (inspecting) commentActions.current?.exitInspection?.();
+          // A canceled comment can leave inspection on a frozen story.
+          // The title shortcut still explicitly asks to play that story.
+          if (inspecting && live) commentActions.current?.exitInspection?.();
           else commentActions.current?.pressPreview?.(item.id, false, true);
         }
       }}

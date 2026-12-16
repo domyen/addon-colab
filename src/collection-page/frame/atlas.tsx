@@ -477,7 +477,6 @@ export function usePhoto(
       set(dormant);
       return;
     }
-    const item = el.closest('[data-colab-item]');
     const lifetime = new AbortController();
     let photo: Photo | undefined, loading: AbortController | undefined, key: string | undefined;
     let superseded = false;
@@ -601,13 +600,10 @@ export function usePhoto(
       if (!v.width || !v.height || !b.width) return;
       const inView = b.left < v.right && b.right > v.left && b.top < v.bottom && b.bottom > v.top;
       const z = b.width / (el.offsetWidth || 1);
-      const neighbor =
-        !root.hasAttribute('data-colab-tour-mode') &&
-        !!(
-          item?.previousElementSibling?.hasAttribute('data-selected') ||
-          item?.nextElementSibling?.hasAttribute('data-selected')
-        );
-      const wake = intent.current || neighbor;
+      // Selection requests the chosen document only. Waking both
+      // neighbors replaces their signed pixels and reboots them on return.
+      // Tour slots and out-of-range detail still use their own wake paths.
+      const wake = intent.current;
       // Reattach decoded siblings before a returning canvas can accept
       // another pan. This pass cannot request a missing image.
       if (!inView && !intent.current && !(hitsOnly && root.closest('[data-colab-incoming]'))) {

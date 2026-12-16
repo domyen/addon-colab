@@ -1,3 +1,4 @@
+/* global console, setTimeout */
 // One real paused→Live replacement, with inspection still owning input.
 import assert from 'node:assert/strict';
 import { COLLECTION_URL, launch, readCollection, waitForCollection } from './collection-lib.mjs';
@@ -30,6 +31,13 @@ try {
   await page.waitForTimeout(100);
   const box = await frame('a').boundingBox();
   await page.mouse.dblclick(box.x + 165, box.y + 108);
+  const composer = doc.locator('[data-colab-draft] textarea');
+  await composer.waitFor();
+  assert(await composer.evaluate((el) => el.ownerDocument.activeElement === el));
+  assert.equal(await root.locator('[data-story-frame-live]').count(), 0);
+  await doc.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await item('a').locator('[data-story-frame-title]').focus();
+  await page.keyboard.press('i');
   await ready('a');
   assert.equal(await root.locator('[data-inspecting]').count(), 1);
   assert.equal(await root.locator('[data-story-frame-live]').count(), 1);

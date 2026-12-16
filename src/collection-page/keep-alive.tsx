@@ -407,7 +407,8 @@ function prepare(owner: Host, e: Event) {
 
 // A URL cache can restore signed photos after unmount, but losing an
 // image-less paused iframe means a full, serialized story boot. Beyond
-// the immediately previous page, keep only existing measured pauses.
+// the immediately previous page, keep only existing measured pauses
+// and selections. A selected frame can own a document even with a still.
 // Share the allowance across the next three roots, newest first.
 function olderPauses(pages: Map<string, Host>, previous?: Host) {
   const keep = new Set<Host>();
@@ -418,9 +419,12 @@ function olderPauses(pages: Map<string, Host>, previous?: Host) {
     if (keep.size === 3 || !slots) break;
     if (page === previous || page.slot || protect(page) || !page.container.hasAttribute(PARKED_ATTRIBUTE)) continue;
     const frames = page.container.querySelectorAll<HTMLIFrameElement>(
-      '[data-colab-paused-return] [data-story-frame-status="ready"]:not([data-story-frame-live]) iframe[data-story-frame-iframe]',
+      ':is([data-colab-paused-return], [data-colab-item][data-selected]) [data-story-frame-status="ready"]:not([data-story-frame-live]) iframe[data-story-frame-iframe]',
     );
-    if (!frames.length || frames.length > slots) continue;
+    // Preserve a selection made while its document was still queued,
+    // without starting new work on the parked page.
+    if (!frames.length && !page.container.querySelector('[data-colab-item][data-selected]')) continue;
+    if (frames.length > slots) continue;
     const ids = new Set<string>();
     let area = 0;
     for (const frame of frames) {
@@ -557,7 +561,9 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
     container.removeAttribute('aria-hidden');
     container.style.visibility = '';
     container.style.pointerEvents = '';
-    setCollectionParked(false, { key, notify: !!resume });
+    // A fresh page mounted behind a cover could not request its frame
+    // selection while inert. Let it reconcile the URL once it owns input.
+    setCollectionParked(false, { key, notify: !!resume || !!handoff });
   };
   const handoff = cover?.target === collectionStoryId(key) ? cover : undefined;
   if (handoff?.from === current) {

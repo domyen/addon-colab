@@ -29,7 +29,11 @@ const kept = () =>
   document.querySelector<HTMLElement>('[data-colab-kept="a"]');
 const shown = () => kept()?.querySelector('p');
 
-const show = (key: string, label = key) => act(() => showKeptPage(key, React.createElement(Page, { label }), 2));
+const show = (key: string, label = key, limit = 2) =>
+  act(async () => {
+    showKeptPage(key, React.createElement(Page, { label }), limit);
+    await Promise.resolve(); // Flush deferred disposal of evicted roots inside act.
+  });
 const park = (key: string) => act(() => parkKeptPage(key));
 
 afterEach(() => {
@@ -142,10 +146,46 @@ describe('keep-alive', () => {
         if (keys.includes('a')) expect(kept()!.querySelector('iframe')).toBe(iframe);
       } finally {
         meta.remove();
-        await show('clean');
+        await show('clean', 'clean', 1);
       }
     },
   );
+
+  it.each(['queued', 'ready'])('keeps a %s selection without retaining every photo canvas', async (status) => {
+    const meta = document.createElement('meta');
+    meta.name = 'colab-fit';
+    document.head.appendChild(meta);
+    try {
+      await show('selected');
+      const root = kept()!;
+      const item = document.createElement('div');
+      item.dataset.colabItem = 'chosen';
+      item.dataset.selected = '';
+      item.innerHTML = '<div data-story-frame-status="' + status + '"><img data-colab-photo></div>';
+      const frame = document.createElement('iframe');
+      if (status === 'ready') {
+        frame.dataset.storyFrameIframe = '';
+        Object.defineProperties(frame, { clientWidth: { value: 768 }, clientHeight: { value: 11521 } });
+        item.firstElementChild!.append(frame);
+      }
+      root.append(item);
+      await show('photo');
+      const photo = kept()!;
+      photo.appendChild(document.createElement('img')).dataset.colabPhoto = '';
+      await show('c');
+      await show('d');
+      await show('e');
+      expect(photo.isConnected).toBe(false);
+      expect(root.hasAttribute('inert')).toBe(true);
+      await show('selected');
+      expect(kept()).toBe(root);
+      expect(kept()!.querySelector('[data-selected]')).toBe(item);
+      expect(kept()!.querySelector('iframe')).toBe(status === 'ready' ? frame : null);
+    } finally {
+      meta.remove();
+      await show('clean', 'clean', 1);
+    }
+  });
 
   it('tells the page when it is shown again, but not when another page replaces it', async () => {
     // Opening a new page must not deliver a resume event.
@@ -253,6 +293,24 @@ describe('keep-alive', () => {
         await pending;
       } finally {
         vi.useRealTimers();
+      }
+    });
+  });
+
+  it('lets a fresh destination request its frame selection only after it owns input', async () => {
+    await withHandoff(async () => {
+      const shown = vi.fn(() => isCollectionParked('fresh'));
+      const off = onCollectionShown(shown);
+      try {
+        select('fresh');
+        await show('fresh');
+        expect(shown).not.toHaveBeenCalled();
+        document.querySelector<HTMLElement>('[data-colab-kept="fresh"] p')!.dataset.colabCollectionState = 'error';
+        await Promise.resolve();
+        expect(shown).toHaveBeenCalledTimes(1);
+        expect(shown).toHaveReturnedWith(false);
+      } finally {
+        off();
       }
     });
   });
