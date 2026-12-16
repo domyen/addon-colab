@@ -552,7 +552,8 @@ const CollectionItem = memo(function CollectionItem({
         globals={globals}
         hold={frame.pending}
         inspecting={inspecting}
-        requireReal={commentMode || !!threads?.length || !!openThread || moving || !!draft}
+        requireReal={commentMode || openCount > 0 || !!openThread || moving || !!draft}
+        activeComment={!!openThread || !!draft || moving}
         parkOverview={parked && !!document.querySelector('meta[name="colab-fit"]')}
         overlay={(frame) => (
           <FrameComments

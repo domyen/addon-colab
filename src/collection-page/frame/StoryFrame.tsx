@@ -1,6 +1,6 @@
 /**
  * One story in its own iframe (`iframe.html?id=…&viewMode=story`), cheap enough to put many on a page:
- * - it loads only when near the viewport, through a shared queue that boots a few frames at a time,
+ * - it loads only when near the viewport, through a shared queue that boots one frame at a time,
  *   and unloads when far away, leaving a placeholder of the same size;
  * - it is frozen by default (`freeze=finished`: animations finished and paused, no interaction);
  *   once frozen, element pickers can see into it (`paused-frame.ts`; the iframe is then marked
@@ -43,6 +43,7 @@ export function storyBodyHeight(height: number | undefined, measured: number | u
 interface StoryFrameProps {
   itemId?: string;
   requireReal?: boolean;
+  activeComment?: boolean;
   parkOverview?: boolean;
   storyId: string;
   /** Width of the story in CSS pixels. */
@@ -146,6 +147,7 @@ const SCROLL_STYLE_ID = 'colab-story-frame-scroll';
 export function StoryFrame({
   itemId,
   requireReal = false,
+  activeComment = false,
   parkOverview = false,
   storyId,
   width,
@@ -178,7 +180,7 @@ export function StoryFrame({
   const handleRef = useRef<LoadHandle | null>(null);
   const slot = React.useContext(TourSlot);
   const liveOnly = React.useContext(LiveOnly);
-  const classic = useNearViewport(rootRef, !!slot);
+  const { near: classic, visible } = useNearViewport(rootRef, !!slot);
   const [load, setLoad] = useState<{ key: string; status: FrameStatus }>({ key: '', status: { kind: 'idle' } });
   const [measurement, setMeasurement] = useState<{ size: string; height: number }>();
   const size = JSON.stringify([storyId, width, viewport, globals]);
@@ -274,11 +276,16 @@ export function StoryFrame({
     live || !!selected || requireReal || !!inspecting || touring,
     !liveOnly && !slot && !hold && !fit && !boot && !(live && load.key === key && load.status.kind === 'ready'),
   );
+  const focused = selected || inspecting || activeComment || live || (touring && !prefetch);
+  const started = load.key === key && load.status.kind !== 'idle' && load.status.kind !== 'queued';
+  // Use hysteresis for already mounted documents, never for issuing new work.
+  // A Live document or an active draft must survive a pan outside the canvas.
+  const eligible = visible || (started && (classic || live || activeComment || inspecting));
   const near = liveOnly
     ? live && load.key === key && load.status.kind === 'ready'
     : slot
       ? !live && slot.itemId === itemId && slot.storyId === storyId
-      : (classic && (!parkOverview || readyForTour || live) && (!photo || photo.wake)) || touring || keep;
+      : (eligible && (!parkOverview || readyForTour || live) && (!photo || photo.wake)) || touring || keep;
   const failed = load.key === key && (load.status.kind === 'error' || load.status.kind === 'missing');
   const status: FrameStatus = !near
     ? { kind: 'idle' }
@@ -303,9 +310,8 @@ export function StoryFrame({
   }, [near, hold, queue, key]);
   useEffect(() => {
     if (!near || hold) return;
-    if (touring && !prefetch) handleRef.current?.forceStart();
-    else if (slot || touring) handleRef.current?.prioritize?.();
-  }, [touring, prefetch, slot, near, hold, key]);
+    handleRef.current?.prioritize(focused ? 'focus' : slot || touring ? 'adjacent' : 'visible');
+  }, [focused, touring, slot, near, hold, key, queue]);
 
   useEffect(() => {
     if (status.kind === 'ready' || status.kind === 'missing' || status.kind === 'error') handleRef.current?.release();

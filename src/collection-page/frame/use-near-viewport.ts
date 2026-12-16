@@ -35,13 +35,15 @@ export function shouldEvict(
   return !(canvas && bounds && bounds.width === 0 && bounds.height === 0);
 }
 
-export function useNearViewport(ref: RefObject<Element | null>, disabled = false): boolean {
+export function useNearViewport(ref: RefObject<Element | null>, disabled = false) {
+  const [visible, setVisible] = useState(false);
   const [near, setNear] = useState(false);
 
   useEffect(() => {
     const element = ref.current;
     if (disabled || !element) return;
     if (typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
       setNear(true);
       return;
     }
@@ -53,10 +55,19 @@ export function useNearViewport(ref: RefObject<Element | null>, disabled = false
       mount?.disconnect();
       evict?.disconnect();
       const focused = root?.hasAttribute('data-colab-tour-mode');
-      mount = new IntersectionObserver(([entry]) => entry?.isIntersecting && setNear(true), {
-        root,
-        rootMargin: focused ? '0px' : MOUNT_MARGIN,
-      });
+      mount = new IntersectionObserver(
+        ([entry]) => {
+          const shown =
+            !!entry?.isIntersecting && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0;
+          setVisible(shown);
+          if (shown) setNear(true);
+        },
+        {
+          root,
+          rootMargin: root?.hasAttribute('data-story-frame-root') ? '0px' : MOUNT_MARGIN,
+          threshold: [0, 0.000001],
+        },
+      );
       const canvas = !!root?.hasAttribute('data-story-frame-root');
       evict = new IntersectionObserver(([entry]) => shouldEvict(entry, canvas) && setNear(false), {
         root,
@@ -74,5 +85,5 @@ export function useNearViewport(ref: RefObject<Element | null>, disabled = false
     };
   }, [ref, disabled]);
 
-  return near;
+  return { near, visible };
 }

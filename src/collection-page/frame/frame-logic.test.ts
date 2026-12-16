@@ -30,7 +30,7 @@ describe('createLoadQueue', () => {
     const first = queue.enqueue(() => started.push(1));
     const last = queue.enqueue(() => started.push(2));
     const next = queue.enqueue(() => started.push(3));
-    next.prioritize?.();
+    next.prioritize('adjacent');
     expect(started).toEqual([1]);
     queue.hold(100);
     first.release();
@@ -81,25 +81,27 @@ describe('createLoadQueue', () => {
     expect(started).toEqual(['a']);
   });
 
-  it('frees a slot when a started task never settles', () => {
+  it('uses one boot slot even for focus, and releases passive work only after movement', () => {
     const timers = fakeTimers();
-    const queue = createLoadQueue({ concurrency: 1, ...timers });
+    const queue = createLoadQueue({ batch: true, ...timers });
     const started: string[] = [];
-    queue.enqueue(() => started.push('a'));
-    queue.enqueue(() => started.push('b'));
+    queue.enqueue(() => started.push('background'));
+    const a = queue.enqueue(() => started.push('focus'));
+    a.prioritize('focus');
     timers.fireAll();
-    expect(started).toEqual(['a', 'b']);
-  });
-
-  it('forceStart starts a queued task past the limit', () => {
-    const queue = createLoadQueue({ concurrency: 1, ...fakeTimers() });
-    const started: string[] = [];
-    queue.enqueue(() => started.push('a'));
-    const b = queue.enqueue(() => started.push('b'));
-    b.forceStart();
-    b.forceStart();
-    expect(started).toEqual(['a', 'b']);
-    expect(queue.stats()).toEqual({ active: 2, queued: 0 });
+    const b = queue.enqueue(() => started.push('tour'));
+    b.prioritize('focus');
+    queue.hold(120);
+    timers.fireAll();
+    expect(started).toEqual(['focus']);
+    queue.hold(120);
+    a.release();
+    expect(queue.stats().active).toBe(0);
+    timers.fireAll();
+    expect(started).toEqual(['focus', 'tour']);
+    b.release();
+    timers.fireAll();
+    expect(started).toEqual(['focus', 'tour', 'background']);
   });
 });
 
