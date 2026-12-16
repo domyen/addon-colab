@@ -93,6 +93,7 @@ export function publicOverviews({ executablePath, agent, dpr = 1, motion = false
         );
         const story = page.frameLocator('iframe');
         await story.locator('#storybook-freeze-after-finished').waitFor({ state: 'attached', timeout: 5000 });
+        if (unsafe || signal.aborted || !(await page.locator('iframe').evaluate(preparePublicImages))) return;
         const ready = await page.locator('iframe').evaluate(
           async (f, { url, width, height }) => {
             const w = f.contentWindow,
@@ -130,4 +131,43 @@ export function publicOverviews({ executablePath, agent, dpr = 1, motion = false
       }
     },
   };
+}
+
+// Run only in a disposable capture document, after allowing the story and
+// before the final source and layout checks. The preview itself is untouched.
+export async function preparePublicImages(frame) {
+  const doc = frame.contentDocument;
+  if (!doc || doc.URL !== frame.src || doc.cookie || !doc.getElementById('storybook-freeze-after-finished'))
+    return false;
+  const lazy = [...doc.images].filter((img) => img.loading === 'lazy' && !img.complete);
+  if (!lazy.length) return true;
+  if (lazy.some((img) => !img.src || new URL(img.currentSrc || img.src, doc.URL).origin !== location.origin))
+    return false;
+  const before = lazy.map((img) => ({ loading: img.getAttribute('loading'), box: img.getBoundingClientRect() }));
+  let timer;
+  try {
+    for (const img of lazy) img.loading = 'eager';
+    await Promise.race([
+      Promise.allSettled(lazy.map((img) => img.decode())),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, 1250);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    lazy.forEach((img, i) => img.setAttribute('loading', before[i].loading));
+  }
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  return (
+    doc === frame.contentDocument &&
+    lazy.every((img, i) => {
+      const current = img.getBoundingClientRect();
+      return (
+        img.isConnected &&
+        img.complete &&
+        img.naturalWidth &&
+        ['x', 'y', 'width', 'height'].every((k) => current[k] === before[i].box[k])
+      );
+    })
+  );
 }
