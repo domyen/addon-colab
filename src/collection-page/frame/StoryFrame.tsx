@@ -34,10 +34,6 @@ import { forwardZoomWheel } from './zoom-wheel';
 const PLACEHOLDER_HEIGHT = 160;
 const LOAD_TIMEOUT_MS = 20_000;
 const MIN_BODY_HEIGHT = 40;
-// Remember only exact, measured-only manifest objects. They disappear on
-// invalidation and retain neither content nor DOM across page eviction.
-const seenMeasurements = new WeakSet<object>();
-
 /** The height a frame's body is drawn at: `height` when given, else the story's measured height. */
 export function storyBodyHeight(height: number | undefined, measured: number | undefined): number {
   return Math.max(MIN_BODY_HEIGHT, height ?? measured ?? PLACEHOLDER_HEIGHT);
@@ -548,12 +544,7 @@ export function StoryFrame({
     if (outgoing && !prior) outgoing.done();
   }, [outgoing, prior]);
   const layer = overview ?? prior?.photo;
-  const signature = overlay && overviewFrame(frozenSrc, width);
-  const renderKey = signature?.levels[0]?.key;
-  const measurementOnly = signature?.footprint && signature;
-  useLayoutEffect(() => {
-    if (measurementOnly && visible && ready && !live) seenMeasurements.add(measurementOnly);
-  }, [measurementOnly, visible, ready, live]);
+  const renderKey = overlay && overviewFrame(frozenSrc, width)?.levels[0]?.key;
   useLayoutEffect(() => {
     if (!near || failed || scroll.current?.storyId !== storyId) scroll.current = null;
     if (ready && scroll.current && iframeElement?.contentDocument && iframeElement.src === src) {
@@ -572,9 +563,6 @@ export function StoryFrame({
     <div
       ref={rootRef}
       data-colab-in-view={visible ? '' : undefined}
-      data-colab-await-return={
-        measurementOnly && !ready && !failed && seenMeasurements.has(measurementOnly) ? '' : undefined
-      }
       data-colab-paint={prior || retiring ? 'updating' : ready || overview ? 'ready' : failed ? 'error' : 'pending'}
       onFocusCapture={() => setKeyboardFocus(true)}
       onBlurCapture={(event) => {

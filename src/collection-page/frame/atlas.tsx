@@ -217,7 +217,7 @@ function rememberZoom(this: Element, event: Event) {
 }
 const real = { wake: true };
 const dormant = { wake: false };
-const updates = new Set<() => void>();
+const updates = new Map<(hitsOnly?: boolean) => void, Element>();
 let task = 0;
 const observers = new Map<Element, { count: number; observer: MutationObserver }>();
 function observe(root: Element) {
@@ -251,9 +251,15 @@ function observe(root: Element) {
   };
 }
 function reconcile() {
-  for (const fn of updates) fn();
+  for (const fn of updates.keys()) fn();
 }
-function moved() {
+function moved(this: Element) {
+  // Children mount before the parent's initial Fit transform. Pick up
+  // decoded hits now inside that layout commit, before the first paint.
+  // No new work or additional layout reads during ordinary gestures.
+  if (this.closest('[data-colab-incoming]')) {
+    for (const [sync, root] of updates) if (root === this) sync(true);
+  }
   requests.hold(reconcile);
   work.hold(() => {});
 }
@@ -485,7 +491,7 @@ export function usePhoto(
         set({ wake: intent.current, photo });
     };
     const release = observe(root);
-    updates.add(sync);
+    updates.set(sync, root);
     const expired = (style = false) => {
       if (index && (!key || row.levels.some((l) => l.key === key)) && (!photo || row.levels.includes(photo.level)))
         return;

@@ -1803,7 +1803,7 @@ function LoadedPage({
     );
   };
 
-  const progressive = items.length > 5 && !!document.querySelector('meta[name="colab-fit"]');
+  const progressive = items.length > 1 && !!document.querySelector('meta[name="colab-fit"]');
   return (
     <Page
       data-colab-progressive={progressive ? '' : undefined}

@@ -38,9 +38,11 @@ interface Handoff {
   from: Host;
   target: string;
   stop: () => void;
+  retarget: (story: string) => void;
   reveal?: () => void;
   dispose?: () => void;
 }
+const HANDOFF_TIMEOUT_MS = 1400;
 const HANDOFF = Symbol.for('storybook-addon-colab/collection-handoff');
 interface HandoffState {
   installed?: boolean;
@@ -63,7 +65,11 @@ export function installCollectionHandoff(channel: ChannelLike): void {
       selection?.viewMode === 'story' && /^colab-collection-[a-z0-9-]+--collection$/.test(selection.storyId ?? '')
         ? selection.storyId
         : undefined;
-    state.cover?.stop();
+    const cover = state.cover;
+    const source = cover?.from.container.dataset.colabKept;
+    if (cover && source && state.nextStory && state.nextStory !== collectionStoryId(source)) {
+      cover.retarget(state.nextStory);
+    } else cover?.stop();
   });
   channel.on(STORY_MISSING, (id: unknown) => {
     if (id === state.cover?.target) state.cover?.stop();
@@ -85,6 +91,16 @@ function keepPaint(from: Host, target: string) {
   const task: Handoff = {
     from,
     target,
+    retarget: (story) => {
+      // A second sidebar click outran the incoming canvas. Keep the
+      // last real paint and disconnect the abandoned page's observer.
+      task.target = story;
+      const abandon = task.reveal;
+      task.reveal = undefined;
+      abandon?.();
+      clearTimeout(timer);
+      timer = setTimeout(task.stop, HANDOFF_TIMEOUT_MS);
+    },
     stop: () => {
       if (state.cover !== task) return;
       state.cover = undefined;
@@ -117,7 +133,7 @@ function keepPaint(from: Host, target: string) {
   }, 180);
   // The outgoing view is inert. Always expose a slow or failed destination
   // so the user can navigate, retry, or pan out of an empty viewport.
-  const timer = setTimeout(task.stop, 1400);
+  let timer = setTimeout(task.stop, HANDOFF_TIMEOUT_MS);
   state.cover = task;
 }
 
@@ -243,12 +259,14 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
   let current = pages.get(key);
   const resume = current?.container.hasAttribute(PARKED_ATTRIBUTE);
   pages.delete(key);
-  const previous = [...pages.values()].at(-1);
+  // On a rapid second navigation the abandoned incoming page must
+  // yield its slot before mounting the destination.
+  const previous = cover?.from ?? [...pages.values()].at(-1);
   for (const other of pages.values()) {
     // A draft already protects its own root. It can use the ordinary
     // previous-page allowance for ready siblings until the next switch.
-    // Large grids use the same previous-root and five-document allowance
-    // as small pages. Keep the visible leading items, not the entire grid.
+    // Keep one return row. Tiny frozen controls may use more slots
+    // within a separate area ceiling. No additional Live or pending boots.
     if (
       other === previous &&
       !other.slot &&
@@ -259,11 +277,18 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
         '[data-story-frame-status="ready"]:not([data-story-frame-live]) iframe[data-story-frame-iframe]',
       );
       if (ready.length > 5) {
-        const ids = [...ready]
-          .filter((f) => f.closest('[data-colab-in-view]'))
-          .map((f) => f.closest<HTMLElement>('[data-colab-item]')?.dataset.colabItem)
-          .filter((id): id is string => !!id);
-        other.retained = new Set(ids.slice(0, 5));
+        const ids = new Set<string>();
+        let area = 0;
+        for (const frame of ready) {
+          if (!frame.closest('[data-colab-in-view]')) continue;
+          const id = frame.closest<HTMLElement>('[data-colab-item]')?.dataset.colabItem;
+          if (!id) continue;
+          const pixels = frame.clientWidth * frame.clientHeight;
+          area += pixels || Infinity;
+          if (ids.size >= 5 && (ids.size >= 12 || area > 480_000)) break;
+          ids.add(id);
+        }
+        other.retained = ids;
         // Trimming while the outgoing page is our visual cover would
         // erase most of the grid just before the new page appears.
         if (cover?.from !== other) render(other);
@@ -311,6 +336,8 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
   }
   pages.set(key, current);
   const inactive = [...pages].filter(([, host]) => host !== current && !protect(host));
+  // Retain the last painted page instead of a canceled destination.
+  if (cover && inactive.length === 2 && inactive[0]?.[1] === previous && !inactive[1]?.[1].slot) inactive.reverse();
   for (const [oldest, evicted] of inactive.slice(0, Math.max(0, inactive.length + 1 - limit))) {
     pages.delete(oldest);
     release(evicted);
@@ -344,53 +371,42 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
         '[data-colab-collection-state]:not([data-colab-collection-state="loading"])',
       );
       if (!shell) return;
-      // An evicted measured-only page has no safe thumbnail. Hold the
-      // outgoing canvas until its previously displayed visible stories
-      // return. Check the actual intersection even before observer delivery.
-      const waiting = shell.querySelectorAll('[data-colab-await-return]');
-      if (waiting.length && waiting.length <= 5 && !shell.querySelector('[data-selected],[data-colab-paint="error"]')) {
-        const viewport = shell.querySelector('[data-colab-canvas]')?.getBoundingClientRect();
-        if (
-          viewport &&
-          [...waiting].some((frame) => {
-            const box = frame.getBoundingClientRect();
-            return (
-              box.right > viewport.left &&
-              box.left < viewport.right &&
-              box.top < viewport.bottom &&
-              box.bottom > viewport.top
-            );
-          })
-        )
-          return;
-      }
-      // A single button among dozens of pending items isn't a usable
-      // destination. Briefly keep the outgoing view for the first group.
-      // A focused target, error, or warm image can be shown immediately.
-      if (
-        shell.querySelector('[data-colab-progressive]') &&
-        shell.querySelectorAll('[data-colab-in-view]').length > 5 &&
-        !shell.querySelector('[data-colab-photo], [data-selected], [data-colab-paint="error"]') &&
-        shell.querySelectorAll('[data-colab-in-view][data-colab-paint="ready"]').length < 3
-      )
-        return;
-      if (
-        !shell.querySelector('[data-colab-item]') ||
-        shell.querySelector(
-          '[data-story-frame-status="ready"] iframe, [data-story-frame-status="error"], [data-story-frame-status="missing"]',
-        ) ||
+      const hasImage = () =>
         Array.from(shell.querySelectorAll<HTMLImageElement>('img[data-colab-photo]')).some(
           (img) => img.complete && img.naturalWidth,
+        );
+      if (!hasImage()) {
+        if (
+          shell.querySelector('[data-colab-item]') &&
+          !shell.querySelector(
+            '[data-story-frame-status="ready"] iframe, [data-story-frame-status="error"], [data-story-frame-status="missing"]',
+          )
         )
-      )
+          return;
         handoff.stop();
+        return;
+      }
+      // A cache hit may have a decoded source but a newly inserted
+      // element. Give sibling images one paint opportunity together.
+      // Never wait for a missing thumbnail or its real document.
+      if (paint === undefined) {
+        paint = requestAnimationFrame(() => {
+          paint = requestAnimationFrame(() => {
+            paint = undefined;
+            if (shell.isConnected && hasImage()) handoff.stop();
+            else revealWhenPaintable();
+          });
+        });
+      }
     };
+    let paint: number | undefined;
     const observer = new MutationObserver(revealWhenPaintable);
     handoff.reveal = () => {
       observer.disconnect();
+      if (paint !== undefined) cancelAnimationFrame(paint);
       container.removeEventListener('load', revealWhenPaintable, true);
       delete container.dataset.colabIncoming;
-      if (transition.nextStory === handoff.target) activate();
+      if (transition.nextStory === collectionStoryId(key)) activate();
       else hide(current);
     };
     container.addEventListener('load', revealWhenPaintable, true);
@@ -442,6 +458,7 @@ export function parkKeptPage(key: string): void {
     nextStory &&
     nextStory !== collectionStoryId(key) &&
     document.querySelector('meta[name="colab-fit"]') &&
+    !handoffState().cover &&
     current.container.querySelector('[data-colab-collection-state="ready"]')
   )
     keepPaint(current, nextStory);

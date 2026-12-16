@@ -163,7 +163,14 @@ try {
     function sample() {
       if (!w.geometry) return;
       const active = w.document.querySelector('[data-colab-kept]:not([inert]) [data-status]');
-      if (active && active.offsetWidth) {
+      // During a route change both pages can be inert. A sample without
+      // an active destination still needs visible outgoing content.
+      if (!active || !active.offsetWidth) {
+        const cover = w.document.querySelector('[data-colab-handoff] img[data-colab-photo]');
+        if (!cover?.naturalWidth || !cover.checkVisibility({ visibilityProperty: true })) {
+          w.geometry.add(JSON.stringify(['uncovered transition']));
+        }
+      } else {
         const b = active.getBoundingClientRect();
         const image = active.querySelector('img[data-colab-photo]');
         const ready = !!active.querySelector('iframe[data-story-frame-open]');
