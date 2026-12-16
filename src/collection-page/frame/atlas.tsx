@@ -1,11 +1,13 @@
 import { PassiveWork } from './activity';
 import { matchingFootprint, matchingRender } from './signature';
+import { stripWindow, type NativeStrip } from './strip-window';
 import { sharperDecodedTier } from './photo-density';
 import { AssetCache, DecodedImages } from './asset-cache';
 import React, { useState, useLayoutEffect, type RefObject } from 'react';
 import { CANVAS_MOVED_EVENT } from '../comments/frame-geometry';
 type Level = { key: string; bucket: number; cols: number; rows: number; zoom: number; dx: number; dy: number };
-type Row = { footprint?: string; path: string; width: number; height: number; levels: Level[] };
+type NativeBand = Omit<Level, 'key'> & { strips: NativeStrip[] };
+type Row = { footprint?: string; path: string; width: number; height: number; levels: Level[]; band?: NativeBand };
 type Atlas = { sig: string; scheme: string; agent: string; motion: boolean; dpr: number; rows: Row[] };
 const path = '/__colab_fit';
 export const OverviewScope = React.createContext(false);
@@ -46,6 +48,16 @@ export function expire(keys: unknown, reason?: unknown) {
   if (!index || !keys || typeof keys !== 'object') return invalidate();
   index.rows = index.rows.filter((row) => !row.footprint || !Object.hasOwn(keys, row.footprint));
   for (const row of index.rows) {
+    if (row.band && row.band.strips.some((strip) => Object.hasOwn(keys, strip.key))) {
+      const strips = row.band.strips.map((strip) => {
+        const next = (keys as Record<string, unknown>)[strip.key];
+        if (typeof next !== 'string' || !/^[a-f0-9]{64}\.png$/.test(next)) return strip;
+        cache.remove(strip.key);
+        decoded.remove(strip.key);
+        return { ...strip, key: next };
+      });
+      row.band = { ...row.band, strips };
+    }
     row.levels = row.levels.map((l) => {
       const next = (keys as Record<string, unknown>)[l.key];
       if (typeof next !== 'string' || !/^[a-f0-9]{64}\.png$/.test(next)) return l;
@@ -112,7 +124,7 @@ export function useOverview() {
 export function overviewFrame(src: string, width: number) {
   if (index && unchanged()) return matchingFootprint(index.rows, location.origin, src, width);
 }
-type Photo = { row: Row; level: Level; url: string; cacheKey: string };
+type Photo = { row: Row; level: Level; url: string; cacheKey: string; band?: NativeBand; bandFailure?: () => void };
 // A project capture can be expensive. Queue before sending the request so
 // that pan or a new tour destination can still retire it. Decodes share a
 // separate, bounded local budget and never queue ahead of an interactive wake.
@@ -172,7 +184,7 @@ function prepareCover(row: Row, level: Level, signal: AbortSignal) {
   if (typeof requestIdleCallback === 'function') requestIdleCallback(start, { timeout: 250 });
   else window.setTimeout(start, 32);
 }
-async function decode(level: Level, signal: AbortSignal, overview: boolean) {
+async function decode(level: Pick<Level, 'key' | 'cols' | 'rows'>, signal: AbortSignal, overview: boolean) {
   const bytes = level.cols * level.rows * 4;
   if (!decoded.reserve(bytes)) throw Error();
   const image = new Image();
@@ -206,7 +218,13 @@ async function decode(level: Level, signal: AbortSignal, overview: boolean) {
     throw e;
   }
 }
-type View = { previous?: { photo: Photo; done: () => void }; wake: boolean; photo?: Photo; zoomTarget?: boolean };
+type View = {
+  previous?: { photo: Photo; done: () => void };
+  wake: boolean;
+  photo?: Photo;
+  zoomTarget?: boolean;
+  band?: boolean;
+};
 // Read no layout on wheel. The next settled visibility pass already has
 // the frame's projected bounds, including canvas pan and page offsets.
 const zoomPoints = new WeakMap<Element, { x: number; y: number; until: number }>();
@@ -288,6 +306,7 @@ export function usePhoto(
   // Entering the viewport can reuse decoded pixels immediately. Only
   // the settled camera may issue a new request or start a decode.
   const enter = React.useRef<(() => void) | undefined>(undefined);
+  const bandFailure = React.useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => {
     if (visible) enter.current?.();
   }, [visible]);
@@ -309,6 +328,18 @@ export function usePhoto(
     const lifetime = new AbortController();
     let photo: Photo | undefined, loading: AbortController | undefined, key: string | undefined;
     let superseded = false;
+    let wantBand = false;
+    let badBand = false;
+    bandFailure.current = () => {
+      badBand = true;
+      set((v) => ({ ...v, band: false, wake: true }));
+    };
+    const present = (wake: boolean) =>
+      set((v) =>
+        v.wake === wake && v.photo === photo && !!v.band === (wantBand && !wake)
+          ? v
+          : { wake, photo, band: wantBand && !wake },
+      );
     const stop = () => {
       loading?.abort();
       loading = undefined;
@@ -374,6 +405,7 @@ export function usePhoto(
         return;
       }
       if (superseded) return;
+      wantBand = false;
       if (root.closest('[data-colab-parked]')) {
         stop();
         // The outgoing canvas can still be painting during a route change.
@@ -386,6 +418,7 @@ export function usePhoto(
             set({ wake: false, photo });
           }
         }
+        if (!root.closest('[data-colab-handoff]')) present(false);
         return;
       }
       const b = el.getBoundingClientRect(),
@@ -411,7 +444,7 @@ export function usePhoto(
           b.top < v.bottom + v.height / 4
         ) {
           stop();
-          set({ wake: false, photo });
+          present(false);
           return;
         }
         retire();
@@ -420,7 +453,11 @@ export function usePhoto(
       }
       // A frozen real document always wins above the highest detail level.
       const available = row.levels.filter((l) => l.zoom >= z - 0.00025);
-      const choice = available[available.length - 1];
+      const ordinary = available[available.length - 1];
+      // A band is a detail layer, never a new substitute for the whole-level
+      // capture path. Keep an approved lower picture while it fills in.
+      wantBand = !ordinary && !!row.band && row.band.zoom >= z - 0.00025 && !badBand;
+      const choice = ordinary ?? (wantBand ? row.levels[0] : undefined);
       const exact = choice && Math.abs(z - choice.zoom) < 0.00025;
       const level =
         choice &&
@@ -454,7 +491,7 @@ export function usePhoto(
         key = level.key;
       }
       if (key === level.key) {
-        if (photo?.cacheKey === key) set((v) => (v.wake === wake ? v : { wake, photo }));
+        if (photo?.cacheKey === key) present(wake);
         return;
       }
       stop();
@@ -466,12 +503,12 @@ export function usePhoto(
         if (photo) decoded.release(photo.cacheKey);
         photo = { level, url: hit, row, cacheKey: level.key };
         prepareCover(row, level, lifetime.signal);
-        set({ wake, photo });
+        present(wake);
         return;
       }
       // Prefer a ready tier of this exact signature over an empty box
       // during a cold decode of a different size on another canvas.
-      if (reuse()) set({ wake, photo });
+      if (reuse()) present(wake);
       if (wake && !photo) {
         stop();
         set(real);
@@ -539,6 +576,7 @@ export function usePhoto(
     schedule();
     return () => {
       enter.current = undefined;
+      bandFailure.current = undefined;
       lifetime.abort();
       updates.delete(sync);
       revisions.delete(expired);
@@ -553,31 +591,189 @@ export function usePhoto(
         zoomTarget: view.photo?.row === row && view.zoomTarget,
         height: row.height,
         previous: unchanged() && view.previous?.photo.row === row ? view.previous : undefined,
-        photo: unchanged() && view.photo?.row === row && row.levels.includes(view.photo.level) ? view.photo : undefined,
+        photo:
+          unchanged() && view.photo?.row === row && row.levels.includes(view.photo.level)
+            ? view.band && row.band
+              ? { ...view.photo, band: row.band, bandFailure: bandFailure.current }
+              : view.photo
+            : undefined,
       }
     : undefined;
 }
-export function PhotoLayer({ photo, previous }: { photo: Photo; previous?: boolean }) {
-  const { level: l, url } = photo;
-  const factor = l.zoom * devicePixelRatio;
-  return (
+type SharpStrip = { strip: NativeStrip; url: string };
+function SharpBand({
+  image,
+  band,
+  onFailure,
+}: {
+  image: RefObject<HTMLImageElement | null>;
+  band: NativeBand;
+  onFailure?: () => void;
+}) {
+  const [painted, setPainted] = useState<SharpStrip[]>([]);
+  useLayoutEffect(() => {
+    const img = image.current;
+    const stage = img?.parentElement;
+    const root = img?.closest('[data-colab-canvas]');
+    if (!img || !stage || !root) return;
+    const life = new AbortController();
+    const painted = new Map<string, SharpStrip>();
+    const wanted = new Set<string>();
+    const trailing = new Set<string>();
+    const factor = band.zoom * devicePixelRatio;
+    let pending: { key: string; abort: AbortController } | undefined;
+    let request: ReturnType<typeof requestAnimationFrame> | undefined;
+    let lastTop = 0;
+    let direction = 1;
+    const refresh = () => {
+      const stageRect = stage.getBoundingClientRect(),
+        viewport = root.getBoundingClientRect();
+      const z = stageRect.width / (stage.offsetWidth || 1);
+      if (
+        !unchanged() ||
+        !z ||
+        z > band.zoom + 0.00025 ||
+        stageRect.right <= viewport.left ||
+        stageRect.left >= viewport.right
+      )
+        return;
+      const top = (viewport.top - stageRect.top) * (factor / z) + band.dy;
+      const bottom = (viewport.bottom - stageRect.top) * (factor / z) + band.dy;
+      if (Math.abs(top - lastTop) > 1) direction = top >= lastTop ? 1 : -1;
+      lastTop = top;
+      const { visible, nearby, lead } = stripWindow(band.strips, top, bottom, direction);
+      if (visible.length > 5) {
+        onFailure?.();
+        return;
+      }
+      const order = [...visible, ...nearby];
+      wanted.clear();
+      for (const strip of order) wanted.add(strip.key);
+      if (pending && !wanted.has(pending.key)) {
+        pending.abort.abort();
+        pending = undefined;
+      }
+      let changed = false;
+      for (const [key] of painted)
+        if (!wanted.has(key)) {
+          painted.delete(key);
+          decoded.release(key);
+          trailing.add(key);
+          changed = true;
+        }
+      for (const key of wanted) trailing.delete(key);
+      while (trailing.size > 2) {
+        const key = trailing.values().next().value!;
+        trailing.delete(key);
+        decoded.evictUnused(key);
+      }
+      for (const strip of order)
+        if (!painted.has(strip.key)) {
+          const url = decoded.acquire(strip.key);
+          if (url) {
+            painted.set(strip.key, { strip, url });
+            changed = true;
+          }
+        }
+      if (changed) setPainted([...painted.values()].sort((a, b) => a.strip.y - b.strip.y));
+      const missing = [...visible, ...(lead ? [lead] : [])].find((s) => !painted.has(s.key));
+      if (!missing || pending) return;
+      const job = { key: missing.key, abort: new AbortController() };
+      pending = job;
+      void decode(missing, job.abort.signal, false)
+        .then(() => {
+          if (life.signal.aborted || job.abort.signal.aborted || !wanted.has(missing.key)) {
+            decoded.release(missing.key);
+            return;
+          }
+          // The lease becomes the painted lease. No duplicate acquisition.
+          const url = decoded.peek(missing.key)?.src;
+          if (!url) {
+            decoded.release(missing.key);
+            return;
+          }
+          painted.set(missing.key, { strip: missing, url });
+          setPainted([...painted.values()].sort((a, b) => a.strip.y - b.strip.y));
+        })
+        .catch(() => {
+          if (!job.abort.signal.aborted && !life.signal.aborted) onFailure?.();
+        })
+        .finally(() => {
+          if (pending === job) {
+            pending = undefined;
+            if (!life.signal.aborted) schedule();
+          }
+        });
+    };
+    const schedule = () => {
+      if (request === undefined)
+        request = requestAnimationFrame(() => {
+          request = undefined;
+          refresh();
+        });
+    };
+    root.addEventListener(CANVAS_MOVED_EVENT, schedule);
+    window.addEventListener('resize', schedule);
+    schedule();
+    return () => {
+      life.abort();
+      root.removeEventListener(CANVAS_MOVED_EVENT, schedule);
+      window.removeEventListener('resize', schedule);
+      pending?.abort.abort();
+      if (request !== undefined) cancelAnimationFrame(request);
+      for (const key of [...painted.keys(), ...trailing]) {
+        if (painted.has(key)) decoded.release(key);
+        decoded.evictUnused(key);
+      }
+    };
+  }, [band, image, onFailure]);
+  const factor = band.zoom * devicePixelRatio;
+  return painted.map(({ strip, url }) => (
     <img
-      data-colab-photo={previous ? undefined : l.bucket}
-      data-colab-asset={previous ? undefined : l.key}
-      data-colab-retiring-photo={previous ? '' : undefined}
+      key={strip.key}
       src={url}
-      aria-hidden
+      data-colab-native-strip={strip.y}
       alt=""
+      aria-hidden
       draggable={false}
       style={{
         pointerEvents: 'none',
         position: 'absolute',
         maxWidth: 'none',
-        left: -l.dx / factor,
-        top: -l.dy / factor,
-        width: l.cols / factor,
-        height: l.rows / factor,
+        left: -band.dx / factor,
+        top: (strip.cropY - band.dy) / factor,
+        width: strip.cols / factor,
+        height: strip.rows / factor,
       }}
     />
+  ));
+}
+export function PhotoLayer({ photo, previous }: { photo: Photo; previous?: boolean }) {
+  const { level: l, url } = photo;
+  const image = React.useRef<HTMLImageElement>(null);
+  const factor = l.zoom * devicePixelRatio;
+  return (
+    <>
+      <img
+        ref={image}
+        data-colab-photo={previous ? undefined : l.bucket}
+        data-colab-asset={previous ? undefined : l.key}
+        data-colab-retiring-photo={previous ? '' : undefined}
+        src={url}
+        aria-hidden
+        alt=""
+        draggable={false}
+        style={{
+          pointerEvents: 'none',
+          position: 'absolute',
+          maxWidth: 'none',
+          left: -l.dx / factor,
+          top: -l.dy / factor,
+          width: l.cols / factor,
+          height: l.rows / factor,
+        }}
+      />
+      {!previous && photo.band && <SharpBand image={image} band={photo.band} onFailure={photo.bandFailure} />}
+    </>
   );
 }

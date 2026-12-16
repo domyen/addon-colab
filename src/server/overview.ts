@@ -7,6 +7,7 @@ import type { Options } from 'storybook/internal/types';
 import type { DevServerApp } from './mcp/dev-server';
 import { storyFrameUrl } from '../collection-page/frame/frame-url';
 
+export type BandStrip = { y: number; height: number; cropY: number; rows: number; cols: number };
 export type Projection = { zoom: number; dx: number; dy: number; bucket?: number };
 export type OverviewFrame = {
   storyId: string;
@@ -18,6 +19,8 @@ export type OverviewFrame = {
   dependencies: string[];
   /** Empty for an exact CSS measurement with no approved pixels. */
   levels: Projection[];
+  /** Optional native projection served only as bounded, overlapping strips. */
+  band?: Projection;
 };
 export interface OverviewProvider {
   agent: string;
@@ -25,17 +28,19 @@ export interface OverviewProvider {
   dpr: number;
   scheme: 'dark' | 'light';
   frames: OverviewFrame[];
-  capture(input: {
-    url: string;
-    width: number;
-    height: number;
-    level: Projection;
-    cols: number;
-    rows: number;
-    key: string;
-    signal: AbortSignal;
-  }): Promise<Uint8Array | undefined>;
+  capture(input: Capture): Promise<Uint8Array | undefined>;
+  captureStrip?(input: Capture & { strip: BandStrip }): Promise<Uint8Array | undefined>;
 }
+type Capture = {
+  url: string;
+  width: number;
+  height: number;
+  level: Projection;
+  cols: number;
+  rows: number;
+  key: string;
+  signal: AbortSignal;
+};
 
 type Settings = Pick<Options, 'configType' | 'host' | 'port'> & { overview?: OverviewProvider };
 export function enabled(o: Settings) {
@@ -74,6 +79,17 @@ export function projection(width: number, height: number, dpr: number, { zoom, d
 }
 
 const budget = 8 * 1024 * 1024;
+const stripHeight = 512;
+const stripGuard = 2;
+const maxStrips = 128;
+function nativeStrips(cols: number, rows: number): BandStrip[] {
+  return Array.from({ length: Math.ceil(rows / stripHeight) }, (_, i) => {
+    const y = i * stripHeight;
+    const height = Math.min(rows - y, stripHeight);
+    const cropY = Math.max(0, y - stripGuard);
+    return { y, height, cropY, cols, rows: Math.min(rows, y + height + stripGuard) - cropY };
+  });
+}
 export function createOverview(
   provider: OverviewProvider,
   origin: string,
@@ -83,7 +99,8 @@ export function createOverview(
   const { agent, motion, scheme, dpr, frames } = provider;
   if (!agent || !frames.length || frames.length > 128) throw Error('Invalid overview configuration');
   const sig = hash([root, origin, agent, dpr, motion, scheme, randomUUID()]);
-  const entries = frames.map(({ storyId, width, height, globals, viewport, levels, dependencies, revision }) => {
+  let stripCount = 0;
+  const entries = frames.map(({ storyId, width, height, globals, viewport, levels, band, dependencies, revision }) => {
     if (
       !revision ||
       !dependencies.length ||
@@ -112,14 +129,49 @@ export function createOverview(
       })
       .sort((a, b) => b.zoom - a.zoom);
     const footprint = levels.length ? undefined : hash([sig, path, width, height, revision]);
-    return { files, row: { path, width, height, levels: projections, footprint } };
+    const bandSize = band && projection(width, height, dpr, band);
+    if (
+      band &&
+      (!bandSize ||
+        !projections.length ||
+        !provider.captureStrip ||
+        bandSize.zoom <= projections[0]!.zoom ||
+        bandSize.rows <= stripHeight)
+    )
+      throw Error('Invalid banded projection');
+    const strips =
+      bandSize &&
+      nativeStrips(bandSize.cols, bandSize.rows).map((rect) => ({
+        ...rect,
+        key: hash([sig, path, width, height, revision, bandSize, rect]) + '.png',
+      }));
+    stripCount += strips?.length ?? 0;
+    if (stripCount > maxStrips) throw Error('Too many native overview strips');
+    return {
+      files,
+      row: {
+        path,
+        width,
+        height,
+        levels: projections,
+        footprint,
+        ...(bandSize && strips ? { band: { ...bandSize, strips } } : {}),
+      },
+    };
   });
   const cache = new Map<string, Buffer>();
   let bytes = 0,
     serial = 0,
     closed = false;
   let busy: { key: string; job: Promise<Buffer | undefined>; abort: AbortController } | undefined;
-  const active = (key: string) => entries.find(({ row }) => row.levels.some((l) => l.key === key));
+  function active(key: string) {
+    for (const { row } of entries) {
+      const level = row.levels.find((l) => l.key === key);
+      if (level) return { row, level, strip: undefined };
+      const strip = row.band?.strips.find((s) => s.key === key);
+      if (strip && row.band) return { row, level: row.band, strip };
+    }
+  }
   function invalidate(file?: string) {
     if (closed) return;
     const affected = file ? entries.filter((e) => e.files.has(resolve(root, file))) : [];
@@ -131,7 +183,7 @@ export function createOverview(
         retired[row.footprint] = '';
         row.footprint = undefined;
       }
-      for (const l of row.levels) {
+      for (const l of [...row.levels, ...(row.band?.strips ?? [])]) {
         const old = l.key;
         bytes -= cache.get(old)?.length ?? 0;
         cache.delete(old);
@@ -153,9 +205,9 @@ export function createOverview(
       cache.set(key, hit);
       return hit;
     }
-    const row = active(key)?.row,
-      level = row?.levels.find((l) => l.key === key);
-    if (!row || !level) return;
+    const entry = active(key);
+    if (!entry) return;
+    const { row, level, strip } = entry;
     // One browser operation at a time. A provider that ignores abort retains
     // its slot until settlement. An obsolete completion cannot refill the cache.
     if (busy) {
@@ -168,8 +220,8 @@ export function createOverview(
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 8000);
     const job = Promise.resolve()
-      .then(() =>
-        provider.capture({
+      .then(() => {
+        const input = {
           url: origin + path,
           width,
           height,
@@ -178,8 +230,11 @@ export function createOverview(
           rows,
           key,
           signal: abort.signal,
-        }),
-      )
+        };
+        if (!strip) return provider.capture(input);
+        const { y, height: visibleHeight, cropY, rows: stripRows } = strip;
+        return provider.captureStrip?.({ ...input, strip: { y, height: visibleHeight, cropY, rows: stripRows, cols } });
+      })
       .then((data) => {
         if (!data || closed || abort.signal.aborted || !active(key) || data.byteLength > budget || data.byteLength < 33)
           return;
@@ -188,7 +243,7 @@ export function createOverview(
           png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
           png.toString('ascii', 12, 16) !== 'IHDR' ||
           png.readUInt32BE(16) !== cols ||
-          png.readUInt32BE(20) !== rows
+          png.readUInt32BE(20) !== (strip?.rows ?? rows)
         )
           return;
         while (bytes + png.length > budget) {

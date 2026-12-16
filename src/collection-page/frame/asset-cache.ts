@@ -103,6 +103,10 @@ export class DecodedImages {
   clear() {
     for (const key of this.images.keys()) this.remove(key);
   }
+  evictUnused(key: string) {
+    const entry = this.images.get(key);
+    if (entry && entry.users === 0) this.remove(key);
+  }
   acquire(key: string) {
     const entry = this.images.get(key);
     if (!entry || entry.retired) return;

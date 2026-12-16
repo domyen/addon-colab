@@ -200,3 +200,61 @@ it('retires a measured-only viewport with its dependency without exposing a capt
   expect(capture).not.toHaveBeenCalled();
   s.close();
 });
+
+it('serves clipped native bands only from trusted signed strip keys and rotates them with their whole sibling', async () => {
+  const captureStrip = vi.fn(async ({ strip }: { strip: { cols: number; rows: number } }) =>
+    header(strip.cols, strip.rows),
+  );
+  const p = {
+    ...profile(async () => undefined),
+    frames: [{ ...frame, width: 1200, height: 9681, band: { zoom: 0.26, dx: 0, dy: 0 } }],
+    captureStrip,
+  };
+  const service = createOverview(p, origin, root, vi.fn());
+  const read = () => JSON.parse(service.manifest().toString()).rows[0];
+  expect(read().band).toMatchObject({ cols: 624, rows: 5035 });
+  const strips = read().band.strips;
+  expect(strips).toHaveLength(10);
+  expect(strips[0]).toMatchObject({ y: 0, height: 512, cropY: 0, cols: 624, rows: 514 });
+  expect(strips[1]).toMatchObject({ y: 512, height: 512, cropY: 510, cols: 624, rows: 516 });
+  expect(strips[9]).toMatchObject({ y: 4608, height: 427, cropY: 4606, cols: 624, rows: 429 });
+  expect(await service.read('unknown.png')).toBeUndefined();
+  expect(captureStrip).not.toHaveBeenCalled();
+  expect(await service.read(strips[1].key)).toEqual(header(624, 516));
+  expect(captureStrip).toHaveBeenCalledWith(
+    expect.objectContaining({
+      url: expect.stringContaining('freeze=finished'),
+      cols: 624,
+      rows: 5035,
+      strip: { y: 512, height: 512, cropY: 510, cols: 624, rows: 516 },
+    }),
+  );
+  service.invalidate('src/preset.ts');
+  expect(await service.read(strips[1].key)).toBeUndefined();
+  expect(read().band.strips[1].key).not.toBe(strips[1].key);
+  captureStrip.mockResolvedValueOnce(header(624, 5035));
+  expect(await service.read(read().band.strips[1].key)).toBeUndefined();
+  service.close();
+});
+
+it('rejects unsafe bands and keeps total strip metadata bounded', () => {
+  const p = profile(async () => undefined);
+  const band = { zoom: 0.26, dx: 0, dy: 0 };
+  const specimen = { ...frame, width: 1200, height: 9681, band };
+  expect(() => createOverview({ ...p, frames: [specimen] }, origin, root, vi.fn())).toThrow(/Invalid banded/);
+  expect(() =>
+    createOverview(
+      { ...p, captureStrip: p.capture, frames: [{ ...specimen, width: 3000, levels: [frame.levels[0]!] }] },
+      origin,
+      root,
+      vi.fn(),
+    ),
+  ).toThrow(/Invalid banded/);
+  expect(() =>
+    createOverview({ ...p, captureStrip: p.capture, frames: [{ ...specimen, levels: [] }] }, origin, root, vi.fn()),
+  ).toThrow(/Invalid banded/);
+  const many = Array.from({ length: 13 }, (_, i) => ({ ...specimen, storyId: 'story--id-' + i }));
+  expect(() => createOverview({ ...p, captureStrip: p.capture, frames: many }, origin, root, vi.fn())).toThrow(
+    /Too many/,
+  );
+});
