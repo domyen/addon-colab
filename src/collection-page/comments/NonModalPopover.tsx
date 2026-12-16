@@ -80,10 +80,13 @@ export function NonModalPopover({ anchor, ariaLabel, clip, onClose, children }: 
       const { left, top } = popoverPosition(a, b, view);
       element.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
       const area = clip?.getBoundingClientRect();
-      const x = a.left + a.width / 2;
-      const y = a.top + a.height / 2;
+      // At review zoom the element can be visible with only the edge of
+      // its pin onscreen. Let the composer follow that visible portion.
       const outside =
-        !anchor.isConnected || (area && (x < area.left || x > area.right || y < area.top || y > area.bottom));
+        !anchor.isConnected ||
+        (area &&
+          (Math.max(a.left, area.left) >= Math.min(a.right, area.right) ||
+            Math.max(a.top, area.top) >= Math.min(a.bottom, area.bottom)));
       element.toggleAttribute('data-hidden', !!outside);
     };
     const schedule = () => {
@@ -114,13 +117,22 @@ export function NonModalPopover({ anchor, ariaLabel, clip, onClose, children }: 
 
   // A press outside: the press goes on to its target; the owner decides what closes.
   useEffect(() => {
-    const onPointerDown = (event: PointerEvent) => {
+    const onPointerDown = (event: Event) => {
       const target = event.target as Element | null;
-      if (!target || box.current?.contains(target) || anchor.contains(target)) return;
+      if (anchor.closest('[data-colab-parked]') || !target || box.current?.contains(target) || anchor.contains(target))
+        return;
       latestClose.current('outside', target);
     };
     doc.addEventListener('pointerdown', onPointerDown, true);
-    return () => doc.removeEventListener('pointerdown', onPointerDown, true);
+    doc.addEventListener('colab-frame-press', onPointerDown, true);
+    const manager =
+      doc.defaultView?.frameElement?.id === 'storybook-preview-iframe' ? doc.defaultView.parent.document : null;
+    manager?.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      doc.removeEventListener('pointerdown', onPointerDown, true);
+      doc.removeEventListener('colab-frame-press', onPointerDown, true);
+      manager?.removeEventListener('pointerdown', onPointerDown, true);
+    };
   }, [doc, anchor]);
 
   return createPortal(
@@ -142,6 +154,6 @@ export function NonModalPopover({ anchor, ariaLabel, clip, onClose, children }: 
         {children}
       </Popover>
     </Positioner>,
-    doc.body,
+    anchor.closest('[data-colab-kept]') ?? doc.body,
   );
 }

@@ -420,6 +420,10 @@ try {
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await showItem(page, 'inbox');
+  // The pin starts hidden above the list. First observe it attached so waiting
+  // for hidden below cannot accidentally read the previous scroll position.
+  await setList('inbox', 480);
+  await waitForPinState(page, 'thread-inbox', 'attached');
   await setList('inbox', 0);
   await waitForPinState(page, 'thread-inbox', 'hidden').catch(() => undefined);
   const inboxList = await storyElement(page, 'inbox', { selector: '[data-testid="inbox-list"]' });

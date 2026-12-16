@@ -20,7 +20,7 @@ export const FRAME_QUERY_PARAM = 'frame';
 export const FRAME_SELECTED = `${ADDON_ID}/frame-selected`;
 /** Preview → manager, when a collection page opens. Payload: `{ collectionId }`. */
 export const FRAME_SELECTION_REQUEST = `${ADDON_ID}/frame-selection-request`;
-/** Manager → preview, the answer to `FRAME_SELECTION_REQUEST`. Payload: `FrameSelection`. */
+/** Manager → preview, restore a link or select a verified guide target. Payload: `FrameSelectionAnswer`. */
 export const FRAME_SELECTION = `${ADDON_ID}/frame-selection`;
 /** Preview → manager. Payload: `OpenFromCollection`. */
 export const OPEN_FROM_COLLECTION = `${ADDON_ID}/open-from-collection`;
@@ -30,6 +30,11 @@ export interface FrameSelection {
   collectionId: string;
   /** The selected item's id, or `null` for none. */
   itemId: string | null;
+}
+
+/** An already-validated guidance anchor owns the camera during its selection. */
+export interface FrameSelectionAnswer extends FrameSelection {
+  guided?: true;
 }
 
 export interface OpenFromCollection extends FrameSelection {

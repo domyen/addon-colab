@@ -27,7 +27,7 @@
  * stories" in any frame's menu), else `STORY_WIDTH`. A frame loads with the matching viewport global
  * in its URL, so only frames whose viewport changes reload.
  *
- * Comments (`../comments`): the toolbar's Comments button (or `C`) turns commenting on and off.
+ * Pins are shown by default. Double-click a paused preview or press I on its title to play and inspect it.
  * On, the thread sidebar on the right (`ThreadSidebar`) is shown and a press on any story starts a
  * thread on the element under the pointer, or on the story as a whole; off, both go (the sidebar's
  * close button does the same). Each frame shows its open threads as pins and their count in its
@@ -37,9 +37,9 @@
  * commenting. Thread state lives in `useThreads`.
  *
  * Selecting (`../../frame-selection`): a press on a story's title bar selects it, as in design tools
- * (Enter on its title too); a press on the canvas background or Escape clears the selection. The
+ * (Enter on its title too). Shift toggles membership. Dragging on blank canvas selects intersecting frames. The
  * selected story is outlined and its header controls stay shown (otherwise they show only on hover or
- * focus), and Delete or Backspace removes it (with Undo; not on a read-only page). The selection is in the manager's URL
+ * focus). Delete removes only single selections. The last member is in the manager's URL
  * (`frame`), so it can be linked and comes back on reload. A double click on a title, or a frame's
  * Open button, opens the story in Storybook; the manager then offers "Back to <collection>".
  *
@@ -94,6 +94,7 @@ import {
   FRAME_SELECTION,
   FRAME_SELECTION_REQUEST,
   type FrameSelection,
+  type FrameSelectionAnswer,
   OPEN_FROM_COLLECTION,
   type OpenFromCollection,
 } from '../../frame-selection';
@@ -134,7 +135,8 @@ import { type FrameCommentActions, FrameComments, ThreadCount } from '../comment
 import { ThreadSidebar } from '../comments/ThreadSidebar';
 import { openThreadOrder, stepThread } from '../comments/thread-list';
 import { type Draft, isTyping, useCommentModeKeys, useThreads } from '../comments/use-threads';
-import { isCollectionParked, onCollectionShown } from '../parked';
+import { isCollectionParked, onCollectionShown, useParked } from '../parked';
+import { frameSizeKey, readFrameSize, rememberFrameSize } from '../frame/frame-size';
 import { StoryFrame, storyBodyHeight, storyFrameTitles } from '../frame/StoryFrame';
 import { CollectionNameMenu } from './CollectionNameMenu';
 import { CollectionToolbar } from './CollectionToolbar';
@@ -154,8 +156,8 @@ import { ARRANGEMENT_LABELS } from './ArrangeMenu';
 import type { ViewportConfig } from './viewport-config';
 import { FRAME_BORDER, STORY_WIDTH } from './collection-layout';
 
-/** A story's height before it is measured (header and an empty body). */
-const ESTIMATED_HEIGHT = 200;
+/** The title bar's minimum height, before the item's ResizeObserver reports its actual size. */
+const HEADER_HEIGHT = 28;
 /**
  * How long after a viewport is chosen (for one story, or "Apply to all stories") stories are moved out
  * of each other's way as they take their new sizes (they reload, so their heights settle a moment
@@ -204,10 +206,15 @@ const Item = styled.div(({ theme }) => ({
   width: 'max-content',
   cursor: 'default',
   '&:focus-within, &[data-selected]': { zIndex: 1 },
-  '&[data-moving]': { zIndex: 2 },
-  '& [data-story-frame] > header': { cursor: 'move', userSelect: 'none' },
+  '&[data-moving]': { zIndex: 2, cursor: 'grabbing' },
+  '&[data-moving] [data-story-frame] > header, &[data-moving] [data-story-frame-title]': { cursor: 'grabbing' },
+  '& [data-story-frame] > header': { cursor: 'grab', userSelect: 'none' },
   '& [data-story-frame] > header button': { cursor: 'pointer' },
-  '& [data-story-frame-title]': { cursor: 'move', WebkitUserDrag: 'none' },
+  '& [data-story-frame-title]': { cursor: 'grab', WebkitUserDrag: 'none' },
+  '[data-colab-canvas]:not([data-space],[data-panning],[data-selecting],[data-interacting]) &:has([data-story-frame-title]:hover) [data-story-frame]':
+    {
+      outline: `calc(2px * var(--colab-unzoom, 1)) solid ${theme.color.secondary}`,
+    },
   '&[data-moving] [data-story-frame]': {
     boxShadow: `0 0 0 2px ${theme.color.secondary}, 0 8px 24px rgba(0, 0, 0, 0.18)`,
   },
@@ -251,8 +258,15 @@ const Grip = styled.button(({ theme }) => ({
   borderRadius: theme.appBorderRadius,
   background: 'transparent',
   color: theme.textMutedColor,
-  cursor: 'move',
-  '&:hover': { color: theme.color.defaultText, background: theme.background.hoverable },
+  pointerEvents: 'none',
+  '&:not(:focus-visible)': {
+    position: 'absolute',
+    width: 1,
+    height: 1,
+    margin: 0,
+    clipPath: 'inset(50%)',
+    overflow: 'hidden',
+  },
   '&:focus-visible': { outline: `2px solid ${theme.color.secondary}`, outlineOffset: -2 },
 }));
 
@@ -318,13 +332,13 @@ interface ItemActions {
   /** Opens the item's story in Storybook. */
   openStory: (item: StoryItem) => void;
   /** Selects an item (`null`: none). */
-  select: (itemId: string | null) => void;
+  select: (itemId: string | null, toggle?: boolean) => void;
   /** A press on the title bar, which may become a move. */
   pressHeader: (itemId: string, event: React.PointerEvent<HTMLElement>) => void;
   /** An arrow key on the grip. */
   nudge: (itemId: string, by: Point) => void;
   /** The story's frame size, whenever it changes. */
-  measure: (itemId: string, size: Size) => void;
+  measure: (sizeKey: string, size: Size) => void;
   /** The current zoom. */
   zoom: () => number;
   /** A width drag in progress. */
@@ -347,6 +361,9 @@ interface ItemActions {
 
 /** How one item's frame is sized and what its header's viewport menu says. */
 interface ItemViewport {
+  sizeKey: string;
+  measuredWidth?: number;
+  estimatedHeight?: number;
   /** Width the story is laid out at. */
   width: number;
   /** The viewport global for the frame's URL. */
@@ -390,7 +407,9 @@ interface CollectionItemProps {
   actions: { readonly current: ItemActions | null };
   /** The item's threads, open and resolved. */
   threads: readonly Thread[] | undefined;
+  parked: boolean;
   commentMode: boolean;
+  inspecting: boolean;
   /** The thread being written, when it is on this item. */
   draft: Draft | null;
   /** The thread open in the sidebar, when it is on this item. */
@@ -420,7 +439,9 @@ const CollectionItem = memo(function CollectionItem({
   globals,
   actions,
   threads,
+  parked,
   commentMode,
+  inspecting,
   draft,
   openThread,
   reveal,
@@ -437,17 +458,17 @@ const CollectionItem = memo(function CollectionItem({
   // The height the height or corner handle is showing, and the story's own rendered height.
   const [previewHeight, setPreviewHeight] = useState<number | null>(null);
   const [natural, setNatural] = useState<number | undefined>(undefined);
-  const height = storyBodyHeight(item.height, natural);
+  const height = storyBodyHeight(item.height, natural ?? frame.estimatedHeight);
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
     const report = () =>
-      actions.current?.measure(item.id, { width: element.offsetWidth, height: element.offsetHeight });
+      actions.current?.measure(frame.sizeKey, { width: element.offsetWidth, height: element.offsetHeight });
     report();
     const observer = new ResizeObserver(report);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [item.id, actions]);
+  }, [frame.sizeKey, actions]);
   return (
     <Item
       ref={ref}
@@ -458,11 +479,41 @@ const CollectionItem = memo(function CollectionItem({
       data-selected={selected ? '' : undefined}
       data-colab-position={`${position.x},${position.y}`}
       style={{ left: position.x, top: position.y }}
+      data-inspecting={inspecting ? '' : undefined}
+      onKeyDownCapture={(event) => {
+        if (
+          event.key === 'i' &&
+          !event.repeat &&
+          !isTyping(event.nativeEvent) &&
+          !readOnly &&
+          !commentMode &&
+          (event.target as Element).closest('[data-story-frame-title]')
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (inspecting) commentActions.current?.exitInspection?.();
+          else commentActions.current?.pressPreview?.(item.id, false, true);
+        }
+      }}
+      onClickCapture={(event) => {
+        if (
+          event.shiftKey &&
+          event.button === 0 &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          (event.target as Element).closest('[data-story-frame-title]')
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          actions.current?.select(item.id, true);
+        }
+      }}
       onPointerDown={(event) => {
         if (readOnly || event.button !== 0) return;
         const target = event.target as Element;
         if (!target.closest('[data-story-frame] > header') || target.closest(HEADER_CONTROLS)) return;
-        actions.current?.select(item.id);
+        if (!event.shiftKey && !target.closest('[data-story-frame-title]')) actions.current?.select(item.id);
         actions.current?.pressHeader(item.id, event);
       }}
     >
@@ -470,20 +521,27 @@ const CollectionItem = memo(function CollectionItem({
         storyId={item.storyId}
         width={previewWidth ?? width}
         height={previewHeight ?? item.height}
-        onMeasure={setNatural}
+        estimatedHeight={frame.estimatedHeight}
+        onMeasure={(height) => {
+          setNatural(height);
+          if (previewWidth === null && temporaryWidth === undefined) rememberFrameSize(frame.sizeKey, width, height);
+        }}
         viewport={frame.global}
         globals={globals}
         hold={frame.pending}
+        inspecting={inspecting}
         overlay={(frame) => (
           <FrameComments
             itemId={item.id}
             storyId={item.storyId}
             storyName={titles.short}
-            iframe={frame.iframe}
+            parked={parked}
+            iframe={parked ? null : frame.iframe}
             status={frame.status}
             live={live}
             threads={threads}
-            mode={commentMode && !readOnly}
+            mode={(commentMode || inspecting) && !readOnly}
+            inspection={readOnly || commentMode ? undefined : inspecting ? 'inspect' : 'select'}
             draft={draft}
             openId={openThread}
             reveal={reveal}
@@ -492,6 +550,7 @@ const CollectionItem = memo(function CollectionItem({
         )}
         headerActions={
           <>
+            {inspecting && <span title="Press Escape to exit inspection">Inspecting · Esc</span>}
             <ThreadCount count={openCount} />
             {temporaryWidth !== undefined && (
               <TemporaryWidth
@@ -550,9 +609,7 @@ const CollectionItem = memo(function CollectionItem({
               type="button"
               aria-label={`Move ${title}. Drag its title bar, or press the arrow keys (Shift for larger steps)`}
               aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
-              title="Drag to move, or press the arrow keys"
               data-colab-item-grip=""
-              data-story-frame-hover-only=""
               onKeyDown={(event) => {
                 const by = nudgeFor(event.key, event.shiftKey);
                 if (!by || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -631,6 +688,7 @@ export function CollectionPage({
 }: CollectionPageProps) {
   // Changes this page made, shown until the store's change event brings the collection back.
   const [optimistic, setOptimistic] = useState<{ base: CollectionFile; collection: CollectionFile } | null>(null);
+  const parked = useParked(collection.id);
   const shown = optimistic && optimistic.base === collection ? optimistic.collection : collection;
   const [live, setLive] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<PageNoticeContent | null>(null);
@@ -654,23 +712,30 @@ export function CollectionPage({
   const domOrder = useStableOrder(ids);
   const byId = useMemo(() => new Map(items.map((item, index) => [item.id, { item, index }])), [items]);
 
-  // Selection: one story, or none. Reported to the manager, which keeps it in the URL.
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selected = selectedId && byId.has(selectedId) ? selectedId : null;
-  const select = useCallback(
-    (itemId: string | null) => {
-      setSelectedId(itemId);
-      const selection: FrameSelection = { collectionId: collection.id, itemId };
-      channel.emit(FRAME_SELECTED, selection);
+  // Membership belongs to this canvas. The last member remains the single
+  // stable frame link used by the manager, guidance and Back.
+  const [inspection, setInspection] = useState<string | null>(null);
+  const [selection, setSelection] = useState<string[]>([]);
+  const selected = selection.at(-1) ?? null;
+  const choose = useCallback(
+    (ids: string[]) => {
+      setInspection(null);
+      setSelection((previous) =>
+        previous.length === ids.length && previous.every((id, i) => id === ids[i]) ? previous : ids,
+      );
+      const link: FrameSelection = { collectionId: collection.id, itemId: ids.at(-1) ?? null };
+      if (!isCollectionParked(collection.id)) channel.emit(FRAME_SELECTED, link);
+      if (ids.length > 1) setAnnouncement(`${ids.length} stories selected. Escape clears selection.`);
     },
     [channel, collection.id],
   );
-  // A selected story that leaves the collection (removed here, elsewhere, or by an agent) is no longer selected.
+  const select = useCallback((id: string | null) => choose(id ? [id] : []), [choose]);
   useEffect(() => {
-    if (selectedId && !byId.has(selectedId)) select(null);
-  }, [selectedId, byId, select]);
+    const kept = selection.filter((id) => byId.has(id));
+    if (kept.length !== selection.length) choose(kept);
+  }, [selection, byId, choose]);
   // The selection to restore (the URL's `frame`, or Back from a story). It is fitted in view once it is
-  // drawn, unless this tab already has a view of the canvas (a reload, or Back): that view is kept.
+  // drawn, keeping a restored camera when the requested frame is already in view.
   const revealSelection = useRef<string | null>(null);
   const [keepView] = useState(() => {
     try {
@@ -682,19 +747,21 @@ export function CollectionPage({
   const selectedNow = useRef(selected);
   selectedNow.current = selected;
   useEffect(() => {
-    const onSelection = ({ collectionId, itemId }: FrameSelection) => {
-      if (collectionId !== collection.id) return;
+    const onSelection = ({ collectionId, itemId, guided }: FrameSelectionAnswer) => {
+      if (collectionId !== collection.id || isCollectionParked(collection.id)) return;
       if (!itemId) {
         // Nothing to restore. A page shown again (below) still has its own selection: put it back
         // in the URL, which lost it when the story was opened.
         if (selectedNow.current) select(selectedNow.current);
         return;
       }
-      if (!keepView) revealSelection.current = itemId;
+      revealSelection.current = guided ? null : itemId;
       // Reported back, so a selection restored by Back is in the URL too (the manager skips no-ops).
       select(itemId);
     };
-    const request = () => channel.emit(FRAME_SELECTION_REQUEST, { collectionId: collection.id });
+    const request = () => {
+      if (!isCollectionParked(collection.id)) channel.emit(FRAME_SELECTION_REQUEST, { collectionId: collection.id });
+    };
     channel.on(FRAME_SELECTION, onSelection);
     request();
     // A page kept while a story was shown (`keep-alive.tsx`) is not mounted again when it is shown
@@ -705,7 +772,7 @@ export function CollectionPage({
       offShown();
     };
     // `select` changes only with these: asked once per collection, and each time it is shown again.
-  }, [channel, collection.id, select, keepView]);
+  }, [channel, collection.id, select]);
 
   // Viewports: the project's list, each story's own viewport, and the collection-wide choice.
   // Globals: the toolbar's menus, and the frames' URL parameter (a string, so frames only reload when it changes).
@@ -774,7 +841,7 @@ export function CollectionPage({
     previousFrames.current = next;
     return next;
     // frameFor reads exactly these.
-  }, [items, own, collectionChoice, options]);
+  }, [items, own, collectionChoice, options, collection.id]);
   function frameFor(
     item: StoryItem,
   ): Omit<ItemViewport, 'applyLabel' | 'appliedEverywhere' | 'autoEverywhere' | 'fromStoryFile'> {
@@ -786,8 +853,13 @@ export function CollectionPage({
       options,
     });
     const fallback = resolveStoryViewport({ story: story ?? undefined, collection: collectionChoice, options });
+    const sizeKey = frameSizeKey(collection.id, item.id, item.storyId);
+    const previous = readFrameSize(sizeKey);
     return {
-      width: resolved.width ?? STORY_WIDTH,
+      sizeKey,
+      measuredWidth: previous?.width,
+      estimatedHeight: previous?.height ?? resolved.height,
+      width: (story === undefined ? previous?.width : undefined) ?? resolved.width ?? STORY_WIDTH,
       global: resolved.global,
       label: resolved.source === 'view' ? undefined : resolved.label,
       type: resolved.key ? typeOf(resolved.key) : resolved.source === 'view' ? undefined : 'custom',
@@ -828,9 +900,9 @@ export function CollectionPage({
   }, [collection]);
   useEffect(() => () => cancelAnimationFrame(sizeFrame.current ?? 0), []);
   const sizeOf = (item: StoryItem): Size =>
-    sizes.get(item.id) ?? {
+    sizes.get(frames.get(item.id)!.sizeKey) ?? {
       width: (temporary.widths.get(item.id) ?? frames.get(item.id)?.width ?? STORY_WIDTH) + FRAME_BORDER,
-      height: ESTIMATED_HEIGHT,
+      height: HEADER_HEIGHT + FRAME_BORDER + storyBodyHeight(item.height, frames.get(item.id)?.estimatedHeight),
     };
   const settledOf = (item: StoryItem): Position | undefined => pendingPositions.current.get(item.id) ?? item.position;
   const made = autoPositions(
@@ -850,6 +922,14 @@ export function CollectionPage({
   const canvasBoxes = () => items.map((item) => ({ id: item.id, ...positions.get(item.id)!, ...sizeOf(item) }));
   const canvasLayout = useRef({ boxes: canvasBoxes });
   canvasLayout.current = { boxes: canvasBoxes };
+  // Only compensate layout shifts caused by new measurements. A drag, Arrange or a change
+  // from the collection API must never pull the camera back to the previous layout.
+  const lastLayout = useRef({ sizes, items, boxes: canvasBoxes });
+  useLayoutEffect(() => {
+    const last = lastLayout.current;
+    lastLayout.current = { sizes, items, boxes: canvasBoxes };
+    if (last.sizes !== sizes && last.items === items) canvasRef.current?.preserveAnchor(last.boxes(), positions);
+  });
   const canvasBounds = useCallback(() => boundsOf(canvasLayout.current.boxes()), []);
   const canvasOrder = useCallback(() => readingOrder(canvasLayout.current.boxes()), []);
   // Stories as they were before a viewport change, while they are still being moved apart (`reflow`).
@@ -1168,8 +1248,12 @@ export function CollectionPage({
       const open: OpenFromCollection = { collectionId: collection.id, itemId: item.id, storyId: item.storyId };
       channel.emit(OPEN_FROM_COLLECTION, open);
     },
-    select: (itemId) => {
-      if (itemId === selected) return;
+    select: (itemId, toggle) => {
+      if (toggle && itemId) {
+        choose(selection.includes(itemId) ? selection.filter((id) => id !== itemId) : [...selection, itemId]);
+        return;
+      }
+      if (itemId === selected && selection.length <= 1) return;
       select(itemId);
       const item = itemId ? byId.get(itemId)?.item : undefined;
       if (item) {
@@ -1210,17 +1294,32 @@ export function CollectionPage({
         if (move.pointerId !== event.pointerId) return;
         last = { clientX: move.clientX, clientY: move.clientY, altKey: move.altKey, shiftKey: move.shiftKey };
         if (!moved && Math.hypot(move.clientX - origin.x, move.clientY - origin.y) < MOVE_THRESHOLD) return;
-        if (!moved && element.isConnected) element.setPointerCapture(event.pointerId);
+        if (!moved && element.isConnected) {
+          element.setPointerCapture(event.pointerId);
+          if (!event.shiftKey) actions.current?.select(itemId);
+        }
         moved = true;
         place();
       };
       const onKey = (key: KeyboardEvent) => {
+        if (key.type === 'keydown' && key.key === 'Escape') {
+          key.preventDefault();
+          finish(false);
+          select(null);
+          return;
+        }
         if (key.altKey === last.altKey && key.shiftKey === last.shiftKey) return;
         last = { ...last, altKey: key.altKey, shiftKey: key.shiftKey };
         if (moved) place();
       };
+      const cancel = () => finish(false);
       const onEnd = (end: PointerEvent) => {
-        if (end.pointerId !== event.pointerId) return;
+        if (end.pointerId === event.pointerId) finish(end.type === 'pointerup');
+      };
+      const finish = (commit: boolean) => {
+        view.removeEventListener('blur', cancel);
+        element.removeEventListener('lostpointercapture', onEnd);
+        if (element.hasPointerCapture(event.pointerId)) element.releasePointerCapture(event.pointerId);
         view.removeEventListener('pointermove', onMove);
         view.removeEventListener('pointerup', onEnd);
         view.removeEventListener('pointercancel', onEnd);
@@ -1234,10 +1333,11 @@ export function CollectionPage({
         };
         window.addEventListener('click', swallow, { capture: true, once: true });
         setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
-        if (end.type === 'pointerup')
-          void savePositions(new Map([[itemId, position]]), { undo: { label: `Move ${titleOf(itemId)}` } });
+        if (commit) void savePositions(new Map([[itemId, position]]), { undo: { label: `Move ${titleOf(itemId)}` } });
         setDrag(null);
       };
+      element.addEventListener('lostpointercapture', onEnd);
+      view.addEventListener('blur', cancel);
       view.addEventListener('pointermove', onMove);
       view.addEventListener('pointerup', onEnd);
       view.addEventListener('pointercancel', onEnd);
@@ -1259,10 +1359,12 @@ export function CollectionPage({
         if (element) canvasRef.current?.reveal(element.getBoundingClientRect());
       });
     },
-    measure: (itemId, size) => {
-      const current = measuredSizes.current.get(itemId);
+    measure: (sizeKey, size) => {
+      // Storybook hides the preview while preparing the next story.
+      if (!size.width || !size.height) return;
+      const current = measuredSizes.current.get(sizeKey);
       if (current && current.width === size.width && current.height === size.height) return;
-      measuredSizes.current.set(itemId, size);
+      measuredSizes.current.set(sizeKey, size);
       if (sizeFrame.current !== undefined) return;
       sizeFrame.current = requestAnimationFrame(() => {
         sizeFrame.current = undefined;
@@ -1301,7 +1403,7 @@ export function CollectionPage({
   useEffect(() => {
     if (readOnly || typeof document === 'undefined') return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isEditing(event.target)) return;
+      if (isCollectionParked(collection.id) || event.defaultPrevented || isEditing(event.target)) return;
       const which = historyKey(event);
       if (!which) return;
       event.preventDefault();
@@ -1358,37 +1460,72 @@ export function CollectionPage({
   const showError = useCallback((message: string) => setNotice({ tone: 'error', message }), []);
   const threadState = useThreads({ collection: shown, channel, onError: showError, readOnly });
   const { mode: commentMode, setMode: setCommentMode, draft, openId, byItem, reveal, revealed } = threadState;
+  useEffect(() => {
+    if (inspection && (parked || commentMode || !byId.has(inspection))) setInspection(null);
+  }, [inspection, parked, commentMode, byId]);
   const openAnchor = openId ? threadState.threads.find((thread) => thread.id === openId)?.anchor : undefined;
   const openItem =
     openAnchor && openAnchor.type !== 'collection' && byId.has(openAnchor.itemId) ? openAnchor.itemId : null;
 
-  /** Fits a story in the canvas (the area beside the sidebar); false when it is not on the page. */
-  const focusStory = useCallback((itemId: string | null) => {
-    const story = itemId
-      ? pageRef.current?.querySelector<HTMLElement>(`[data-colab-item="${CSS.escape(itemId)}"]`)
-      : null;
-    if (!story || !canvasRef.current) return false;
-    canvasRef.current.focus(story.getBoundingClientRect());
-    return true;
-  }, []);
+  const storyFor = useCallback(
+    (itemId: string) => pageRef.current?.querySelector<HTMLElement>(`[data-colab-item="${CSS.escape(itemId)}"]`),
+    [],
+  );
 
-  // Jumping to a thread: its story is fitted in view (and so loads); its frame then scrolls the pin's
-  // element into view inside the story and marks the pin (`FrameComments`), and calls `revealed`,
-  // which fits the story again in case it grew as it loaded. A thread on the collection, or on a
-  // story no longer on the page, does not move the canvas.
+  const focusStory = useCallback(
+    (itemId: string) => {
+      const story = storyFor(itemId);
+      if (story) canvasRef.current?.focus(story.getBoundingClientRect());
+    },
+    [storyFor],
+  );
+
   const commentActions = useRef<FrameCommentActions | null>(null);
   commentActions.current = {
     ...threadState,
-    openThread: threadState.open,
-    revealed: (n) => {
-      focusStory(openItem);
+    openThread: threadState.jump,
+    pressPreview: (id, toggle, inspect) => {
+      actions.current?.select(id, toggle);
+      if (inspect) {
+        setLive((current) => (current[id] ? current : { ...current, [id]: true }));
+        setInspection(id);
+        setAnnouncement(
+          'Live inspection. Click a highlighted element to comment. Escape returns control to the story.',
+        );
+      }
+    },
+    exitInspection: () => setInspection(null),
+    revealed: (n, target) => {
+      if (!openItem || reveal?.n !== n || reveal.id !== openId) return;
+      if (target) canvasRef.current?.focus(target.pin, target.element);
+      else focusStory(openItem);
       revealed(n);
     },
   };
   useEffect(() => {
-    if (!reveal) return;
-    if (reveal.id !== openId || !focusStory(openItem)) revealed(reveal.n);
-  }, [reveal, openId, openItem, revealed, focusStory]);
+    if (!reveal || parked) return;
+    const story = openItem && storyFor(openItem);
+    if (reveal.id !== openId || !story) return revealed(reveal.n);
+    // Offscreen frames need to mount first. Keep the current zoom until the actual pin is known.
+    const status = story.querySelector('[data-story-frame-status]')?.getAttribute('data-story-frame-status');
+    if (status === 'idle') {
+      // Move towards the frame as it wakes. The measured pin refines the destination.
+      canvasRef.current?.reveal(story.getBoundingClientRect());
+    }
+  }, [reveal, openId, openItem, revealed, storyFor, parked]);
+
+  // Let keyboard tours check the current status without exporting thread contents.
+  useLayoutEffect(() => {
+    const page = pageRef.current;
+    if (!page?.ownerDocument.querySelector('meta[name="colab-guidance"]')) return;
+    const status = (event: Event) => {
+      const query = (event as CustomEvent<{ id: string; resolved?: boolean }>).detail;
+      if (query && typeof query.id === 'string')
+        query.resolved = threadState.threads.some((t) => t.id === query.id && t.status === 'resolved');
+    };
+    page?.addEventListener('colab-tour-status', status);
+    return () => page?.removeEventListener('colab-tour-status', status);
+  }, [threadState.threads]);
 
   // J and K: the next and previous open thread, in the sidebar's order.
   const threadOrder = useMemo(() => openThreadOrder(threadState.threads, items), [threadState.threads, items]);
@@ -1397,7 +1534,7 @@ export function CollectionPage({
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isTyping(event) || isCollectionParked()) return;
+      if (event.defaultPrevented || isTyping(event) || isCollectionParked(collection.id)) return;
       const key = event.key.toLowerCase();
       if (key !== 'j' && key !== 'k') return;
       const current = keys.current;
@@ -1414,18 +1551,26 @@ export function CollectionPage({
   // before the comment keys, so Escape clears the selection before it leaves commenting.
   const selectionKeys = useRef({
     selected,
+    multiple: selection.length > 1,
     select,
     remove: (item: StoryItem) => actions.current?.remove(item),
     byId,
     readOnly,
   });
-  selectionKeys.current = { selected, select, remove: (item) => actions.current?.remove(item), byId, readOnly };
+  selectionKeys.current = {
+    selected,
+    multiple: selection.length > 1,
+    select,
+    remove: (item) => actions.current?.remove(item),
+    byId,
+    readOnly,
+  };
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const onKeyDown = (event: KeyboardEvent) => {
       const current = selectionKeys.current;
       // A parked page (kept while a story is shown) must not take the story's Escape or Backspace.
-      if (!current.selected || event.defaultPrevented || isTyping(event) || isCollectionParked()) return;
+      if (!current.selected || event.defaultPrevented || isTyping(event) || isCollectionParked(collection.id)) return;
       // Only for this page (stories may show more than one).
       const target = event.target as Node | null;
       if (target && target !== document.body && !pageRef.current?.contains(target)) return;
@@ -1433,6 +1578,11 @@ export function CollectionPage({
         event.preventDefault();
         current.select(null);
       } else if (!current.readOnly && (event.key === 'Delete' || event.key === 'Backspace')) {
+        if (current.multiple) {
+          event.preventDefault();
+          setAnnouncement('Select one story to remove it.');
+          return;
+        }
         const item = current.byId.get(current.selected)?.item;
         if (!item) return;
         event.preventDefault();
@@ -1454,14 +1604,33 @@ export function CollectionPage({
   useEffect(() => {
     const itemId = revealSelection.current;
     if (!itemId || itemId !== selected) return;
-    revealSelection.current = null;
-    requestAnimationFrame(() => focusStory(itemId));
-  }, [selected, focusStory]);
+    const frame = requestAnimationFrame(() => {
+      if (revealSelection.current !== itemId || selectedNow.current !== itemId || isCollectionParked(collection.id))
+        return;
+      revealSelection.current = null;
+      if (!keepView) return focusStory(itemId);
+      // A saved camera belongs to the collection. A different deep link in
+      // this tab can select an item whose document is still offscreen.
+      const story = storyFor(itemId);
+      const canvas = story?.closest('[data-colab-canvas]');
+      if (!story || !canvas) return;
+      const rect = story.getBoundingClientRect();
+      const area = canvas.getBoundingClientRect();
+      // Preserve the viewport if at least half of the available extent on each axis
+      // is visible. A sliver of a neighboring frame does not count as a usable view.
+      const overlapX = Math.min(rect.right, area.right) - Math.max(rect.left, area.left);
+      const overlapY = Math.min(rect.bottom, area.bottom) - Math.max(rect.top, area.top);
+      if (overlapX < Math.min(rect.width, area.width) / 2 || overlapY < Math.min(rect.height, area.height) / 2)
+        canvasRef.current?.reveal(rect);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [selected, focusStory, keepView, storyFor, collection.id]);
 
   useCommentModeKeys(
     typeof document === 'undefined' ? null : document,
     () => setCommentMode((on) => !on),
     threadState.escape,
+    collection.id,
   );
 
   const renderItem = (id: string) => {
@@ -1470,11 +1639,11 @@ export function CollectionPage({
     const { item } = entry;
     return (
       <CollectionItem
-        key={id}
+        key={frames.get(id)!.sizeKey}
         item={item}
         position={positions.get(id)!}
         moving={drag?.itemId === id}
-        selected={selected === id}
+        selected={selection.includes(id)}
         frame={frames.get(id)!}
         temporaryWidth={temporary.widths.get(id)}
         temporaryCount={temporary.widths.size}
@@ -1483,7 +1652,9 @@ export function CollectionPage({
         globals={frameGlobals}
         actions={actions}
         threads={byItem.get(id)}
+        parked={parked}
         commentMode={commentMode}
+        inspecting={inspection === id && !commentMode}
         draft={draft?.anchor.itemId === id ? draft : null}
         openThread={openItem === id ? openId : null}
         reveal={openItem === id && reveal?.id === openId ? reveal.n : null}
@@ -1516,22 +1687,14 @@ export function CollectionPage({
         globalValues={globals?.values}
         onGlobalChange={onGlobalChange}
       />
-      <Main
-        // A press on the canvas background clears the selection (it then pans, as before).
-        onPointerDownCapture={(event) => {
-          if (event.button !== 0 || !selected) return;
-          const target = event.target as Element;
-          const canvas = target.closest('[data-colab-canvas]');
-          if (!canvas || target.closest('[data-colab-item], [data-colab-canvas-controls]')) return;
-          actions.current?.select(null);
-        }}
-      >
+      <Main>
         <CanvasSurface
           ref={canvasRef}
           collectionId={collection.id}
           label={`Stories in ${shown.name}, on a canvas. Arrow keys pan, + and − zoom, 0 for 100%, Shift+1 to fit`}
           bounds={canvasBounds}
           readingOrder={canvasOrder}
+          onMarquee={(ids, extend) => choose(extend ? [...new Set([...selection, ...ids])] : ids)}
           interacting={!!drag || resizing || dropActive || storyDrag}
           dropActive={dropActive}
           background={canvasBackground}

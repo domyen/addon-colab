@@ -15,7 +15,7 @@
  * - the composer for a new thread, in a non-modal popover next to its pin (`NonModalPopover`), so the
  *   sidebar and the rest of the page stay usable while it is open. Pressing a thread's pin opens
  *   the thread in the sidebar (`ThreadSidebar`); the open thread's pin is marked. When the sidebar
- *   or J/K asks for it (`reveal`; the page fits the story in view) the frame scrolls its element into
+ *   or J/K asks for it (`reveal`) the frame scrolls its element into
  *   view inside the story, and the pin is focused (`data-colab-pin-focused`) and flashes. A thread on
  *   the story as a whole is not marked: the story itself is what is shown.
  * Pins appear once the story has rendered; an unloaded frame shows its count in its header
@@ -29,6 +29,7 @@ import { keyframes, styled } from 'storybook/theming/emotion';
 import { describeTarget, stackIndexes } from './comment-pins';
 import { describeElement, identityFacts, labelFacts, resolveTarget, targetMatch } from './element-target';
 import { type Thread, type ThreadMatch, isBareTarget } from '../../collection-file';
+import type { DraftDetail, StopDetail } from '../../guidance/tour';
 import type { FrameStatus } from '../frame/frame-status';
 import {
   PIN_SIZE,
@@ -67,6 +68,7 @@ import { type Draft, type ThreadState, isTyping } from './use-threads';
 /** What frames call back with; one stable object (a ref), so frames only re-render for their own threads. */
 export type FrameCommentActions = Pick<
   ThreadState,
+  | 'draft'
   | 'startDraft'
   | 'nudgeDraft'
   | 'setDraftText'
@@ -74,12 +76,15 @@ export type FrameCommentActions = Pick<
   | 'cancelDraft'
   | 'submitDraft'
   | 'setMode'
-  | 'revealed'
   | 'fillTarget'
   | 'reportMatch'
 > & {
+  /** Client bounds after scrolling inside the story. Without an attached pin the page fits the story. */
+  revealed: (n: number, target?: { pin: Rect; element: Rect }) => void;
   /** A pin was pressed: open its thread (in the sidebar). */
   openThread: (threadId: string) => void;
+  pressPreview?: (id: string, toggle: boolean, inspect: boolean) => void;
+  exitInspection?: () => void;
 };
 
 export interface FrameCommentsProps {
@@ -94,9 +99,12 @@ export interface FrameCommentsProps {
    * presses through to the story under them; they stay focusable, and open from the sidebar.
    */
   live?: boolean;
+  parked?: boolean;
   /** This frame's threads (open and resolved). */
   threads: readonly Thread[] | undefined;
   mode: boolean;
+  /** A frozen story is selectable until a double click enables its comment surface. */
+  inspection?: 'select' | 'inspect';
   /** The draft, when it is on this frame. */
   draft: Draft | null;
   /** The open thread, when it is on this frame. */
@@ -210,6 +218,11 @@ const PinButton = styled.button(({ theme }) => ({
   '&[data-state="detached"]': { borderStyle: 'dashed', borderColor: theme.color.warning },
   '&[data-state="hidden"]': { opacity: 0.55 },
   '&[data-open]': { outline: `2px solid ${theme.color.secondary}`, outlineOffset: 2, zIndex: 1 },
+  '&[data-colab-tour-active]': {
+    outline: '4px solid #087bea',
+    outlineOffset: '4px',
+    boxShadow: '0 0 0 14px #087bea3d',
+  },
   '&[data-colab-pin-focused]': { boxShadow: `0 0 0 6px ${theme.color.secondary}40, 0 1px 4px rgba(0, 0, 0, 0.25)` },
   '&[data-flash]': { animation: `${pulse} 0.6s ease-out 2` },
   '@media (prefers-reduced-motion: reduce)': { '&[data-flash]': { animation: 'none' } },
@@ -320,7 +333,14 @@ function useStoryChanges(iframe: HTMLIFrameElement | null, layer: HTMLElement | 
       onChange();
     });
     mutations.observe(doc.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
-    const sizes = new ResizeObserver(onChange);
+    // Do not keep resize observations of an outgoing document in the
+    // canvas window during a frozen Storybook hot reload.
+    const sizes = new (doc.defaultView?.ResizeObserver ?? ResizeObserver)(onChange);
+    const stop = () => {
+      mutations.disconnect();
+      sizes.disconnect();
+    };
+    win.addEventListener('pagehide', stop, { once: true });
     sizes.observe(doc.documentElement);
     const root = storyRoot(doc);
     if (root) sizes.observe(root);
@@ -328,8 +348,8 @@ function useStoryChanges(iframe: HTMLIFrameElement | null, layer: HTMLElement | 
     win.addEventListener('resize', onChange);
     onChange();
     return () => {
-      mutations.disconnect();
-      sizes.disconnect();
+      stop();
+      win.removeEventListener('pagehide', stop);
       win.removeEventListener('scroll', onChange, { capture: true });
       win.removeEventListener('resize', onChange);
     };
@@ -441,8 +461,10 @@ export const FrameComments = memo(function FrameComments({
   iframe,
   status,
   live = false,
+  parked = false,
   threads,
   mode,
+  inspection,
   draft,
   openId,
   reveal = null,
@@ -465,7 +487,8 @@ export const FrameComments = memo(function FrameComments({
 
   // Every pin, measured after each render (the story or the frame may have moved).
   useLayoutEffect(() => {
-    if (!layer) return;
+    // Keep focused pin state while hidden, without resolving or reporting targets.
+    if (!layer || parked) return;
     const size = { width: layer.clientWidth, height: layer.clientHeight };
     const placed: { id: string; placement: Placement }[] = [];
     if (ready) {
@@ -525,7 +548,9 @@ export const FrameComments = memo(function FrameComments({
   const draftText = draft?.text ?? '';
   const closeComposer = useCallback(
     (reason: CloseReason, target?: Element) => {
-      if (reason === 'outside' && target?.closest('[data-colab-comment-layer][data-mode]')) return;
+      // The comment surface handles the matching click so dismissing an empty
+      // composer cannot immediately open another one. Pins remain ordinary controls.
+      if (reason === 'outside' && target?.closest('[data-colab-comment-surface]')) return;
       if (draftText.trim()) setComposerOpen(false);
       else actions.current?.cancelDraft();
     },
@@ -550,7 +575,9 @@ export const FrameComments = memo(function FrameComments({
         // The popover follows its pin on the next frame (and is hidden while the pin was out of
         // view); a hidden text box can't take the focus, so focus it once it has caught up.
         frame = requestAnimationFrame(() => {
-          const box = layer.ownerDocument.querySelector<HTMLTextAreaElement>('[data-colab-composer="thread"]');
+          const box = (layer.closest('[data-colab-kept]') ?? layer.ownerDocument).querySelector<HTMLTextAreaElement>(
+            '[data-colab-composer="thread"]',
+          );
           if (box) {
             box.focus();
             box.setSelectionRange(box.value.length, box.value.length);
@@ -565,6 +592,146 @@ export const FrameComments = memo(function FrameComments({
       clearTimeout(timer);
     };
   }, [nudges, layer]);
+
+  // Local guidance asks the pin owner to confirm the exact recorded anchor.
+  // No selector or note body goes across the server transport.
+  useEffect(() => {
+    if (!layer || !iframe || !ready || parked || live || !document.querySelector('meta[name="colab-guidance"]')) return;
+    const life = new AbortController();
+    const options = { signal: life.signal };
+    layer.addEventListener(
+      'colab-tour-stop',
+      (event) => {
+        const detail = (event as CustomEvent<StopDetail>).detail;
+        const doc = storyDocument(iframe);
+        const root = doc && storyRoot(doc);
+        const thread = threads?.find((t) => t.id === detail?.pinId && t.status === 'open');
+        const anchor = thread?.anchor;
+        if (
+          !root ||
+          !thread ||
+          anchor?.type !== 'element' ||
+          anchor.itemId !== itemId ||
+          anchor.target.storyId !== storyId
+        )
+          return;
+        const resolved = resolveTarget(root, anchor.target);
+        if (resolved.kind !== 'found' || resolved.by !== 'selector') return;
+        detail.element = resolved.element;
+        detail.caption = thread.body.slice(0, 240);
+      },
+      options,
+    );
+    layer.addEventListener(
+      'colab-stage-pin',
+      (event) => {
+        const detail = (event as CustomEvent<DraftDetail>).detail;
+        const doc = storyDocument(iframe);
+        const root = doc && storyRoot(doc);
+        const facts = storyFacts(storyId);
+        if (
+          !root ||
+          !detail?.element ||
+          !root.contains(detail.element) ||
+          !facts ||
+          typeof detail.caption !== 'string' ||
+          !detail.caption.trim() ||
+          detail.caption.length > 180
+        )
+          return;
+        const target = describeElement(detail.element, root, facts);
+        detail.staged = actions.current?.startDraft(
+          { type: 'element', itemId, target },
+          'Agent draft · ' + storyName,
+          detail.caption,
+        );
+      },
+      options,
+    );
+    return () => life.abort();
+  }, [layer, iframe, ready, parked, live, threads, itemId, storyId, storyName, actions]);
+
+  // The freezer consumes clicks at document capture. Listen on this frame's
+  // window, leaving ordinary hit testing and every Live interaction alone.
+  useEffect(() => {
+    if (!inspection || parked || !layer) return;
+    const win = storyDocument(iframe)?.defaultView;
+    const canvas = layer.closest('[data-colab-canvas]');
+    if (!canvas) return;
+    const life = new AbortController();
+    const options = { capture: true, signal: life.signal };
+    if (inspection === 'select') {
+      if (!ready || !iframe || !win) return;
+      let start: Point | undefined;
+      const busy = () =>
+        canvas.matches('[data-selecting],[data-panning],[data-space],[data-interacting],[data-drop-active]');
+      win.addEventListener(
+        'pointerdown',
+        (event) => {
+          start = event.button === 0 && !busy() ? { x: event.clientX, y: event.clientY } : undefined;
+        },
+        options,
+      );
+      win.addEventListener(
+        'click',
+        (event) => {
+          const press = start;
+          start = undefined;
+          if (
+            !press ||
+            busy() ||
+            (!live && !iframe.hasAttribute('data-story-frame-open')) ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.altKey ||
+            event.button !== 0 ||
+            !event.detail ||
+            Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4
+          )
+            return;
+          // Live controls and text editing keep their normal activation and selection gestures.
+          if (
+            live &&
+            (event.detail !== 2 ||
+              event.shiftKey ||
+              event.defaultPrevented ||
+              (event.target as Element | null)?.closest?.(
+                'a,button,input,select,textarea,label,summary,[contenteditable],[role="button"],[role="textbox"],[role="link"],[tabindex]',
+              ))
+          )
+            return;
+          actions.current?.pressPreview?.(itemId, event.shiftKey, event.detail === 2 && !event.shiftKey);
+        },
+        options,
+      );
+    } else {
+      const exit = (event: KeyboardEvent) => {
+        if (
+          event.key !== 'Escape' ||
+          event.defaultPrevented ||
+          isTyping(event) ||
+          canvas.matches('[data-space],[data-panning]')
+        )
+          return;
+        const target = event.target as Element | null;
+        if (target?.closest?.('[role="menu"],[role="dialog"],[data-colab-draft]')) return;
+        if (
+          event.currentTarget === window.parent &&
+          window !== window.parent &&
+          (target !== window.parent.document.body || !canvas.matches(':hover'))
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        actions.current?.exitInspection?.();
+      };
+      win?.addEventListener('keydown', exit, options);
+      window.addEventListener('keydown', exit, options);
+      if (window.frameElement?.id === 'storybook-preview-iframe')
+        window.parent.addEventListener('keydown', exit, options);
+    }
+    return () => life.abort();
+  }, [inspection, ready, iframe, parked, itemId, actions, live, layer]);
 
   // Leaving comment mode, or the frame going away, drops the highlight.
   useEffect(() => {
@@ -598,7 +765,11 @@ export const FrameComments = memo(function FrameComments({
 
   const onPointerMove = (event: React.PointerEvent) => {
     if (!mode || !ready) return;
-    if (!onSurface(event)) {
+    if (
+      event.buttons ||
+      layer?.closest('[data-space],[data-panning],[data-selecting],[data-interacting]') ||
+      !onSurface(event)
+    ) {
       cancelAnimationFrame(hoverFrame.current);
       setHover(null);
       return;
@@ -619,11 +790,19 @@ export const FrameComments = memo(function FrameComments({
     // A click from the keyboard (Enter/Space on the surface, detail 0) is handled on key down.
     if (!mode || !ready || event.button !== 0 || event.detail === 0 || !onSurface(event)) return;
     event.preventDefault();
+    if (inspection && event.shiftKey) {
+      actions.current?.pressPreview?.(itemId, true, false);
+      return;
+    }
+    const act = actions.current;
+    if (!act) return;
+    if (act.draft && !act.draft.text.trim()) {
+      act.cancelDraft();
+      return;
+    }
     const found = describeHit({ x: event.clientX, y: event.clientY }, event.altKey);
     if (!found) return;
     const { hit } = found;
-    const act = actions.current;
-    if (!act) return;
     if (!hit.element) {
       const offset = hit.storyPoint ? storyOffset(hit.storyPoint, hit.measure.scroll) : undefined;
       act.startDraft({ type: 'story', itemId, storyId, ...offset }, storyName);
@@ -661,34 +840,52 @@ export const FrameComments = memo(function FrameComments({
     return () => layer.removeEventListener('wheel', onWheel);
   }, [layer, mode, iframe]);
 
-  // Bringing the open thread into view, once its pin is placed (the page has fitted its story): the
-  // element inside the story (when the story has scrolled it away), then the pin is focused and
-  // flashes. The page fits the story again when told (`revealed`), in case it grew as it loaded.
+  // Only an explicit jump moves the canvas. The pin can move continuously in a live story.
   const [flash, setFlash] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   useEffect(() => {
     if (focused && focused !== openId) setFocused(null);
   }, [focused, openId]);
-  useEffect(() => {
-    if (reveal === null || !openId || !layer || !ready) return;
-    const pin = pins.find((entry) => entry.id === openId);
-    if (!pin) return;
-    const thread = shown.find((entry) => entry.id === openId);
-    const doc = storyDocument(iframe);
-    if (pin.state === 'hidden' && thread?.anchor.type === 'element' && doc?.scrollingElement) {
-      const resolved = resolveTarget(storyRoot(doc)!, thread.anchor.target);
-      if (resolved.kind !== 'detached') {
-        // The boxes inside the story first (nearest out), then the story itself.
-        for (const box of [...scrollAncestors(resolved.element), doc.scrollingElement]) {
-          scrollIntoScroller(box, resolved.element.getBoundingClientRect(), 16);
+  const anchor = shown.find((thread) => thread.id === openId)?.anchor;
+  const placed = pins.some((pin) => pin.id === openId);
+  useLayoutEffect(() => {
+    if (reveal === null || !openId || !layer || !ready || !placed || !anchor || anchor.type === 'collection') return;
+    const pin = layer.querySelector<HTMLElement>('[data-colab-pin][data-open]');
+    if (!pin || pin.dataset.colabPin !== openId) return;
+    if (pin.dataset.state === 'hidden' && anchor.type === 'element') {
+      const element = placeAnchor(anchor, iframe, layer)?.element;
+      const root = element?.ownerDocument.scrollingElement;
+      if (element && root) {
+        for (const box of [...scrollAncestors(element), root]) {
+          scrollIntoScroller(box, element.getBoundingClientRect(), 16);
         }
+        // Remeasure all pins, including any stack offsets, before reading the committed button.
+        bump();
       }
     }
-    const onStory = thread?.anchor.type === 'story';
-    setFlash(onStory ? null : openId);
-    setFocused(onStory ? null : openId);
-    actions.current?.revealed(reveal);
-  }, [reveal, openId, layer, ready, pins, shown, iframe, actions]);
+    const frame = requestAnimationFrame(() => {
+      const element =
+        anchor.type === 'element' && pin.dataset.state === 'attached'
+          ? placeAnchor(anchor, iframe, layer)?.element
+          : undefined;
+      setFlash(anchor.type === 'story' ? null : openId);
+      setFocused(anchor.type === 'story' ? null : openId);
+      if (!element) return actions.current?.revealed(reveal);
+      const measure = measureFrame(iframe, layer);
+      const rect = visibleLayerRect(element, measure, layer);
+      const { layerRect, layerScale } = measure;
+      actions.current?.revealed(reveal, {
+        pin: pin.getBoundingClientRect(),
+        element: {
+          left: layerRect.left + rect.left * layerScale,
+          top: layerRect.top + rect.top * layerScale,
+          width: rect.width * layerScale,
+          height: rect.height * layerScale,
+        },
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [reveal, openId, layer, ready, placed, anchor, iframe, actions]);
   useEffect(() => {
     if (!flash) return;
     const timer = setTimeout(() => setFlash(null), 1300);
@@ -716,6 +913,11 @@ export const FrameComments = memo(function FrameComments({
           type="button"
           aria-label={`Comment on ${storyName}`}
           data-colab-comment-surface={itemId}
+          // Preserve keyboard activation for Tab, but a mouse press must not
+          // leave Space bound to the full-frame button after dismissal.
+          onMouseDown={(event) => {
+            if (event.button === 0) event.preventDefault();
+          }}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' && event.key !== ' ') return;
             event.preventDefault();
@@ -777,14 +979,14 @@ export const FrameComments = memo(function FrameComments({
                   clip={layer?.closest('[data-colab-collection-scroller]')}
                   onClose={closeComposer}
                 >
-                  <ComposerCard data-colab-draft="">
+                  <ComposerCard data-colab-draft="" data-colab-agent-draft={draft.agent ? '' : undefined}>
                     <Muted title={draft.label}>{draft.label}</Muted>
                     <Composer
                       name="thread"
                       placeholder="Add a comment…"
                       submitLabel="Comment"
                       initial={draft.text}
-                      autoFocus
+                      autoFocus={!draft.agent}
                       onTextChange={(text) => actions.current?.setDraftText(text)}
                       onSubmit={(body) => actions.current?.submitDraft(body) ?? Promise.resolve(false)}
                       onCancel={() => actions.current?.cancelDraft()}

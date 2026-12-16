@@ -15,6 +15,7 @@ import {
   clampWidth,
   dotGrid,
   fitViewport,
+  focusPinViewport,
   focusViewport,
   nextViewportWidth,
   nudgeFor,
@@ -33,6 +34,18 @@ import {
 const size = (width: number, height: number) => ({ width, height });
 
 describe('viewport maths', () => {
+  it('centres a far-down comment with its heading, preserving a closer zoom on a huge target', () => {
+    const pin = { x: 700, y: 8000, width: 24, height: 24 };
+    const area = size(900, 600);
+    const heading = { x: 300, y: 8024, width: 400, height: 80 };
+    const view = focusPinViewport(pin, heading, area, 0.1);
+    expect(view.zoom).toBe(1);
+    expect(screenToWorld(view, { x: 450, y: 300 })).toEqual({ x: 512, y: 8052 });
+    const close = focusPinViewport(pin, { x: 0, y: 8024, width: 700, height: 10000 }, area, 2);
+    expect(close.zoom).toBe(2);
+    expect(screenToWorld(close, { x: 450, y: 300 })).toEqual({ x: 712, y: 8012 });
+  });
+
   it('converts between screen and world', () => {
     const view = { x: 100, y: 50, zoom: 2 };
     expect(worldToScreen(view, { x: 10, y: 20 })).toEqual({ x: 120, y: 90 });

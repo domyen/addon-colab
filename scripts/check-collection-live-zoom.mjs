@@ -2,7 +2,7 @@
 // - a live story takes the pointer, so its iframe gets the wheel; Cmd/Ctrl+wheel there (and a
 //   trackpad pinch, which arrives as Ctrl+wheel) still zooms the canvas, around the pointer, as it
 //   does over a paused story or the background;
-// - a plain wheel over a live story is still the story's: the canvas does not pan.
+// - plain wheels pan over empty content and scroll over actual story scroll regions.
 // Run with `pnpm check:browser collection-live-zoom`.
 import { writeFileSync } from 'node:fs';
 
@@ -94,10 +94,7 @@ try {
   await page.waitForTimeout(300);
 
   // Live: reloads without freeze and takes the pointer.
-  await preview
-    .locator('[data-colab-item="item-0"]')
-    .getByRole('switch', { name: /^Paused/ })
-    .click();
+  await preview.locator('[data-colab-item="item-0"]').getByRole('button', { name: 'Live', exact: true }).click();
   await page.waitForFunction(() => {
     const doc = document.querySelector('#storybook-preview-iframe').contentDocument;
     const iframe = doc.querySelector('[data-colab-item="item-0"] iframe');
@@ -106,14 +103,11 @@ try {
   await page.waitForTimeout(500);
   s = await state();
   at = centre(s.iframe);
-  const hit = await page.evaluate(
-    ({ x, y }) => {
-      const outer = document.querySelector('#storybook-preview-iframe');
-      const o = outer.getBoundingClientRect();
-      return outer.contentDocument.elementFromPoint(x - o.x, y - o.y)?.tagName;
-    },
-    at,
-  );
+  const hit = await page.evaluate(({ x, y }) => {
+    const outer = document.querySelector('#storybook-preview-iframe');
+    const o = outer.getBoundingClientRect();
+    return outer.contentDocument.elementFromPoint(x - o.x, y - o.y)?.tagName;
+  }, at);
   check('a live story takes the pointer (its iframe is under it)', hit === 'IFRAME', hit);
 
   r = await wheelAt(at, 'Meta');
@@ -128,8 +122,24 @@ try {
   s = await state();
   at = centre(s.iframe);
   r = await wheelAt(at, null, 80);
+  check('unconsumed wheel over Live content pans the canvas', near(r.after.item.y, r.before.item.y - 80), r);
+  const frame = preview.locator('[data-colab-item="item-0"] iframe[data-story-frame-iframe]');
+  await frame.evaluate((f) => {
+    const d = f.contentDocument;
+    const list = d.createElement('div');
+    list.id = 'scroll-test';
+    list.style.cssText = 'position:fixed;inset:0;overflow:auto;z-index:9999';
+    list.innerHTML = '<div style="height:2000px">Scrollable list</div>';
+    d.body.append(list);
+  });
+  at = centre((await state()).iframe);
+  r = await wheelAt(at, null, 80);
   check(
-    'a plain wheel over a live story leaves the canvas where it is',
+    'Live story consumes the wheel inside a scrollable list',
+    await frame.evaluate((f) => f.contentDocument.querySelector('#scroll-test').scrollTop > 0),
+  );
+  check(
+    'scrolling that list leaves the canvas where it is',
     r.after.zoom === r.before.zoom && near(r.after.item.x, r.before.item.x) && near(r.after.item.y, r.before.item.y),
     r,
   );

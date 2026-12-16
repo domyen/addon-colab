@@ -60,6 +60,8 @@ describe('keep-alive', () => {
     await show('a');
     const mount = shown()?.getAttribute('data-mount');
     await show('b');
+    expect(isCollectionParked('a')).toBe(true);
+    expect(isCollectionParked('b')).toBe(false);
     expect(document.querySelectorAll('[data-colab-kept] p')).toHaveLength(1);
     expect(shown()?.textContent).toBe('b');
     expect(shown()?.getAttribute('data-mount')).not.toBe(mount);

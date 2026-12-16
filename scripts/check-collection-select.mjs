@@ -73,6 +73,37 @@ await page.mouse.click(canvas.x + canvas.width - 40, canvas.y + canvas.height - 
 await page.waitForTimeout(300);
 check('a click on the canvas background clears it', (await selectedIds()).length === 0 && frameParam() === null);
 
+const grip = item('item-2').locator('[data-colab-item-grip]');
+const canvasRoot = preview.locator('[data-colab-canvas]');
+const transform = () => canvasRoot.locator('[data-view="canvas"]').evaluate((el) => el.style.transform);
+await item('item-2').locator('[data-story-frame-title]').hover();
+check(
+  'the grip reserves no header space or pointer target',
+  await grip.evaluate(
+    (el) => getComputedStyle(el).position === 'absolute' && getComputedStyle(el).pointerEvents === 'none',
+  ),
+);
+await item('item-2').locator('[data-story-frame-title]').focus();
+await page.keyboard.press('Shift+Tab');
+check(
+  'keyboard users can see the move handle',
+  await grip.evaluate((el) => document.activeElement === el && el.matches(':focus-visible') && el.offsetWidth >= 24),
+);
+await page.keyboard.press('Escape');
+const camera = await transform();
+await page.mouse.move(canvas.x + canvas.width - 40, canvas.y + canvas.height - 120);
+await page.mouse.down();
+await page.mouse.move(canvas.x + canvas.width - 39, canvas.y + canvas.height - 119);
+await page.mouse.up();
+check(
+  'Escape then a background click neither moves nor focuses the canvas',
+  (await canvasRoot.evaluate(
+    (r) => document.activeElement !== r && !r.hasAttribute('data-panning') && getComputedStyle(r).boxShadow === 'none',
+  )) &&
+    camera === (await transform()) &&
+    !(await selectedIds()).length,
+);
+
 // Keyboard: Tab to a title shows its controls; Enter selects; Delete removes; Undo puts it back.
 await item('item-3').locator('[data-story-frame-title]').focus();
 await page.mouse.move(5, 895);
@@ -139,6 +170,17 @@ check(
   (await back.textContent()).includes('Back to'),
   await back.textContent(),
 );
+check(
+  'Back leads the toolbar in DOM and visual order',
+  await back.evaluate((button) => {
+    const bar = button.closest('[data-testid=sb-preview-toolbar]');
+    const controls = [...bar.querySelectorAll('button')].filter((el) => el.offsetWidth);
+    return (
+      controls[0] === button &&
+      controls.every((el) => el.getBoundingClientRect().left >= button.getBoundingClientRect().left)
+    );
+  }),
+);
 // The collection page is kept (hidden) while the story is shown; its selection keys must not act there.
 await page.locator('#storybook-preview-iframe').focus();
 await page.keyboard.press('Backspace');
@@ -152,6 +194,7 @@ check(
 );
 await back.click();
 await waitForCollection(page, 4);
+check('Back removes its toolbar mount', (await page.locator('[data-colab-back-slot]').count()) === 0);
 await page.waitForTimeout(500);
 check('Back returns to the collection', page.url().includes('colab-collection-collection'), page.url());
 check('… with the story selected again', JSON.stringify(await selectedIds()) === '["item-2"]', await selectedIds());
@@ -174,8 +217,13 @@ check('the Open button opens the story', page.url().includes('example-header--lo
 await back.waitFor({ timeout: 5000 });
 await back.click();
 await waitForCollection(page, 4);
+check('Back removes its toolbar mount', (await page.locator('[data-colab-back-slot]').count()) === 0);
 await page.waitForTimeout(500);
-check('Back after Open selects the opened story', JSON.stringify(await selectedIds()) === '["item-1"]', await selectedIds());
+check(
+  'Back after Open selects the opened story',
+  JSON.stringify(await selectedIds()) === '["item-1"]',
+  await selectedIds(),
+);
 check('… and puts it in the URL', frameParam() === 'item-1', page.url());
 check('… and the Back button is gone', (await back.count()) === 0);
 

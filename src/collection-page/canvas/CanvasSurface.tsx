@@ -2,14 +2,14 @@
  * The collection page's canvas: an area that pans and zooms, with the story frames placed on it at
  * their world positions. Plain positioned elements under one CSS transform (`translate(x, y) scale(zoom)`).
  *
- * - Pan: drag the background, drag anywhere with the middle button or while Space is held, scroll
+ * - Pan: drag in hand mode, drag anywhere with the middle button or while Space is held, scroll
  *   (Shift+scroll goes sideways), or the arrow keys while the canvas itself has focus.
  * - Zoom (10% to 400%): pinch or Ctrl/⌘+scroll around the pointer, the toolbar's zoom controls, or
  *   + and − (0 for 100%, Shift+1 to fit) while focus is on the canvas and not in a text box.
  * - Pan and zoom are kept for the browser tab (sessionStorage), never in the file. The first visit
  *   zooms to fit.
  * - Frames load near the visible area and unload far from it: the area is their observer root (`data-story-frame-root`).
- * - Jumping to a thread fits its story in view (`focus`: a short pan and zoom, up to 100%).
+ * - Jumping to a thread centres its pin, or fits the story when there is no attached element.
  * - Anything that scrolls "the stories' scroller" to bring something into view (a focused control,
  *   a pin inside a story) pans instead: `scrollIntoScroller` sends a `PAN_EVENT` to an element marked
  *   `data-colab-pan`, and a browser scroll of the area (focus) is turned into a pan.
@@ -29,16 +29,18 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { flushSync } from 'react-dom';
 
 import { ThemeProvider, styled, useTheme } from 'storybook/theming/emotion';
 
 import { resolveTheme } from '../../ui-theme';
 
 import { CANVAS_MOVED_EVENT, PAN_EVENT, type PanEventDetail } from '../comments/frame-geometry';
+import { framePointInPage } from '../frame/zoom-wheel';
+import { startMarquee } from './marquee';
+import { canvasInputs } from './frame-input';
 import { isTyping } from '../comments/use-threads';
 import { storyFrameQueue } from '../frame/load-queue';
-import { isCollectionParked } from '../parked';
+import { isCollectionParked, useParked } from '../parked';
 import { type CanvasBackground, DEFAULT_CANVAS_BACKGROUND, canvasColors, canvasScheme } from './canvas-background';
 import {
   type Point,
@@ -48,6 +50,7 @@ import {
   type Viewport,
   dotGrid,
   fitViewport,
+  focusPinViewport,
   focusViewport,
   panBy,
   parseStoredViewport,
@@ -82,13 +85,15 @@ export interface CanvasHandle {
   worldAt: (client: Point) => Point;
   /** The current zoom. */
   zoom: () => number;
+  /** Keep the same point of the story at the centre when a provisional layout settles. */
+  preserveAnchor: (before: (Rect & { id: string })[], after: ReadonlyMap<string, Point>) => void;
   /** Pans so that a client rect is in view (with a margin), moving as little as possible. */
   reveal: (client: ClientBox) => void;
   /**
-   * Pans and zooms so a client rect (a story) fits in view, centred, at up to 100%: a short move,
+   * Fits a story, or centres a pin with its element at 100% or the current closer zoom: a short move,
    * or at once with reduced motion. Any other pan or zoom stops it.
    */
-  focus: (client: ClientBox) => void;
+  focus: (client: ClientBox, element?: ClientBox) => void;
 }
 
 type ClientBox = { left: number; top: number; width: number; height: number };
@@ -100,6 +105,7 @@ interface CanvasSurfaceProps {
   bounds: () => Rect | undefined;
   /** Ids of the stories in reading order, for Tab. */
   readingOrder: () => readonly string[];
+  onMarquee?: (ids: string[], extend: boolean) => void;
   /** Something is being moved or resized: live stories let the pointer through. */
   interacting: boolean;
   /** Drop target highlight. */
@@ -125,7 +131,7 @@ const Root = styled.div(({ theme }) => ({
   minHeight: 0,
   overflow: 'hidden',
   outline: 'none',
-  cursor: 'grab',
+  cursor: 'default',
   touchAction: 'none',
   // A dot in the middle of each tile (so the tile edges are clear and no seams show at any size);
   // tile size and position follow the view (`gridStyle`), colours the background setting (`fillStyle`).
@@ -133,15 +139,28 @@ const Root = styled.div(({ theme }) => ({
   '&[data-dots]': {
     backgroundImage: 'radial-gradient(circle at center, var(--colab-canvas-dot) 1px, transparent 1.5px)',
   },
+  '&[data-space]:not([data-panning])': { cursor: 'grab' },
   '&[data-panning]': { cursor: 'grabbing' },
-  '&[data-space]': { cursor: 'grab' },
+  // Pan takes precedence over item controls. Floating zoom controls sit outside the surface.
+  '&:is([data-space], [data-panning]) [data-view="canvas"] *': { cursor: 'inherit' },
   '&:focus-visible, &[data-drop-active]': { boxShadow: `inset 0 0 0 2px ${theme.color.secondary}` },
   // Frozen stories take no input: the pointer pans and zooms the canvas and drops land on it. Once
   // frozen, a paused iframe takes the pointer so element pickers can see into it, and passes the
   // wheel on to the canvas (frame/paused-frame.ts). While a story is moved or resized, or anything
   // is dragged (a story from the sidebar, from its start) or panned, every story lets it through.
   '& [data-story-frame]:not([data-story-frame-live]) iframe:not([data-story-frame-open])': { pointerEvents: 'none' },
-  '&[data-interacting] iframe, &[data-panning] iframe, &[data-space] iframe': { pointerEvents: 'none' },
+  '& [data-colab-marquee]': {
+    position: 'absolute',
+    pointerEvents: 'none',
+    zIndex: 5,
+    boxSizing: 'border-box',
+    border: `1px solid ${theme.color.secondary}`,
+    background: 'rgba(30,150,255,.12)',
+  },
+  '&:is([data-selecting],[data-interacting],[data-panning],[data-space]) [data-colab-hover]': { display: 'none' },
+  '&[data-selecting] iframe, &[data-interacting] iframe, &[data-panning] iframe, &[data-space] iframe': {
+    pointerEvents: 'none',
+  },
   [`& ${CONTROLS}[data-colab-covered]`]: { opacity: 0, pointerEvents: 'none' },
 }));
 
@@ -197,6 +216,7 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
     label,
     bounds,
     readingOrder,
+    onMarquee,
     interacting,
     dropActive,
     controls,
@@ -212,51 +232,88 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
   const contentTheme = useMemo(() => (scheme && scheme !== theme.base ? resolveTheme(scheme) : theme), [scheme, theme]);
   const rootRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
-  const stored = useRef(readStoredViewport(collectionId));
-  // The viewport lives in a ref (so a pan can be applied at once, mid-event, and read back by the
-  // code that asked for it) and is mirrored into state for rendering.
-  const viewRef = useRef<Viewport>(stored.current ?? START_VIEWPORT);
-  const [view, setViewState] = useState<Viewport>(viewRef.current);
+  const [stored] = useState(() => readStoredViewport(collectionId));
+  const initial = stored ?? START_VIEWPORT;
+  const viewRef = useRef<Viewport>(initial);
+  const [level, setLevel] = useState(initial.zoom);
   const [panning, setPanning] = useState(false);
-  const [space, setSpace] = useState(false);
+
   const latest = useRef({ bounds, readingOrder });
   latest.current = { bounds, readingOrder };
 
   // The running `focus` move: its frame and where it ends.
   const move = useRef<{ frame: number; to: Viewport } | null>(null);
 
-  const applyView = useCallback((next: Viewport) => {
-    const current = viewRef.current;
-    if (current.x === next.x && current.y === next.y && current.zoom === next.zoom) return;
-    viewRef.current = next;
-    if (surfaceRef.current) surfaceRef.current.style.transform = transformOf(next);
-    const root = rootRef.current;
-    if (root) {
-      root.style.setProperty('--colab-unzoom', String(1 / next.zoom));
-      Object.assign(root.style, gridStyle(next));
-      root.dispatchEvent(new Event(CANVAS_MOVED_EVENT, { bubbles: true }));
-    }
-    storyFrameQueue.hold(MOVE_SETTLE_MS);
-    setViewState(next);
-  }, []);
-
-  const setView = useCallback(
-    (next: Viewport) => {
-      if (move.current) cancelAnimationFrame(move.current.frame);
-      move.current = null;
-      applyView(next);
-    },
-    [applyView],
-  );
-  useEffect(() => () => cancelAnimationFrame(move.current?.frame ?? 0), []);
-
-  useEffect(() => {
+  // An explicit Fit can include unmeasured placeholders. Preserve that request as
+  // the first real sizes arrive, until the user moves the camera or loading settles.
+  const fitting = useRef(false);
+  const transient = useRef<Viewport | null>(null);
+  // Integrate each input against the previous logical camera. Publish one
+  // transform per display frame, even on a high-rate trackpad. React only
+  // needs the level for the controls. Never read layout after painting.
+  const paintFrame = useRef<number | null>(null);
+  const save = useCallback(() => {
+    const view = viewRef.current;
+    if (view === transient.current) return;
     try {
       sessionStorage.setItem(viewportStorageKey(collectionId), JSON.stringify(view));
     } catch {
-      // Storage unavailable: the view is simply not kept.
+      // The camera still works when storage is unavailable.
     }
-  }, [collectionId, view]);
+  }, [collectionId]);
+  const painted = useRef(initial);
+  const paint = useCallback(() => {
+    paintFrame.current = null;
+    const next = viewRef.current;
+    const root = rootRef.current;
+    if (!root || !surfaceRef.current) return;
+    surfaceRef.current.style.transform = transformOf(next);
+    if (next.zoom !== painted.current.zoom) {
+      root.style.setProperty('--colab-unzoom', String(1 / next.zoom));
+      setLevel(next.zoom);
+    }
+    painted.current = next;
+    Object.assign(root.style, gridStyle(next));
+    root.dispatchEvent(new Event(CANVAS_MOVED_EVENT, { bubbles: true }));
+    storyFrameQueue.hold(MOVE_SETTLE_MS);
+    save();
+  }, [save]);
+  const applyView = useCallback(
+    (next: Viewport, defer = false) => {
+      fitting.current = false;
+      const current = viewRef.current;
+      if (current.x === next.x && current.y === next.y && current.zoom === next.zoom) return;
+      viewRef.current = next;
+      if (defer) {
+        paintFrame.current ??= requestAnimationFrame(paint);
+      } else {
+        if (paintFrame.current !== null) cancelAnimationFrame(paintFrame.current);
+        paint();
+      }
+    },
+    [paint],
+  );
+  const setView = useCallback(
+    (next: Viewport, defer = false) => {
+      if (move.current) cancelAnimationFrame(move.current.frame);
+      move.current = null;
+      applyView(next, defer);
+    },
+    [applyView],
+  );
+  useEffect(() => {
+    const flush = () => {
+      if (paintFrame.current !== null) save();
+    };
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
+      if (move.current) cancelAnimationFrame(move.current.frame);
+      if (paintFrame.current !== null) cancelAnimationFrame(paintFrame.current);
+      paintFrame.current = null;
+    };
+  }, [save]);
 
   const size = useCallback((): Size => {
     const root = rootRef.current;
@@ -268,10 +325,13 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
     const area = size();
     if (!box || !area.width || !area.height) return setView(START_VIEWPORT);
     setView(fitViewport(box, area));
+    fitting.current = !!rootRef.current?.querySelector(
+      '[data-story-frame-status="idle"], [data-story-frame-status="queued"], [data-story-frame-status="loading"]',
+    );
   }, [setView, size]);
 
   // The first visit (nothing kept for this tab) zooms to fit, once the stories have been laid out.
-  const fitted = useRef(!!stored.current);
+  const fitted = useRef(!!stored);
   useLayoutEffect(() => {
     if (fitted.current) return;
     const area = size();
@@ -279,6 +339,8 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
     if (!latest.current.bounds()) return;
     fitted.current = true;
     fit();
+    // On first visit keep the item under the centre anchored as measurements arrive.
+    fitting.current = false;
   });
 
   const zoomAround = useCallback(
@@ -310,19 +372,25 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
   );
 
   const focus = useCallback(
-    (client: ClientBox) => {
+    (client: ClientBox, element?: ClientBox, ephemeral = false) => {
       const root = rootRef.current;
       const area = size();
       if (!root || !area.width || !area.height) return;
       const box = root.getBoundingClientRect();
       const from = viewRef.current;
-      const world = {
-        x: (client.left - box.left - from.x) / from.zoom,
-        y: (client.top - box.top - from.y) / from.zoom,
-        width: client.width / from.zoom,
-        height: client.height / from.zoom,
-      };
-      const to = focusViewport(world, area);
+      const world = (rect: ClientBox) => ({
+        x: (rect.left - box.left - from.x) / from.zoom,
+        y: (rect.top - box.top - from.y) / from.zoom,
+        width: rect.width / from.zoom,
+        height: rect.height / from.zoom,
+      });
+      const to = element
+        ? focusPinViewport(world(client), world(element), area, from.zoom)
+        : focusViewport(world(client), area);
+      if (ephemeral) {
+        transient.current = to;
+        return setView(to);
+      }
       const near = (a: Viewport, b: Viewport) =>
         Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5 && Math.abs(a.zoom - b.zoom) < 1e-3;
       if (move.current && near(move.current.to, to)) return;
@@ -353,10 +421,26 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
         return screenToWorld(viewRef.current, { x: client.x - (box?.left ?? 0), y: client.y - (box?.top ?? 0) });
       },
       zoom: () => viewRef.current.zoom,
+      preserveAnchor: (before, after) => {
+        const view = viewRef.current;
+        if (move.current || panning || interacting || view === transient.current || isCollectionParked(collectionId))
+          return;
+        if (fitting.current) return fit();
+        const area = size();
+        const centre = screenToWorld(view, { x: area.width / 2, y: area.height / 2 });
+        const anchor = before.find(
+          (box) =>
+            box.x <= centre.x && centre.x < box.x + box.width && box.y <= centre.y && centre.y < box.y + box.height,
+        );
+        if (!anchor) return;
+        const next = after.get(anchor.id);
+        if (next && (next.x !== anchor.x || next.y !== anchor.y))
+          setView(panBy(view, (anchor.x - next.x) * view.zoom, (anchor.y - next.y) * view.zoom));
+      },
       reveal,
       focus,
     }),
-    [zoomAround, fit, reveal, focus],
+    [zoomAround, fit, reveal, focus, panning, interacting, size, setView],
   );
 
   // While a story's width or height is set (drag or keys) its size label shows; the floating controls fade
@@ -394,23 +478,22 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
       if (event.defaultPrevented) return;
       event.preventDefault();
       if ((event.target as Element | null)?.closest?.(CONTROLS)) return;
-      const box = root.getBoundingClientRect();
-      const dx = wheelDeltaToPixels(event.deltaX, event.deltaMode, root.clientWidth);
-      const dy = wheelDeltaToPixels(event.deltaY, event.deltaMode, root.clientHeight);
+      const dx = wheelDeltaToPixels(event.deltaX, event.deltaMode, event.deltaMode === 2 ? root.clientWidth : 0);
+      const dy = wheelDeltaToPixels(event.deltaY, event.deltaMode, event.deltaMode === 2 ? root.clientHeight : 0);
       if (event.ctrlKey || event.metaKey) {
+        const box = root.getBoundingClientRect();
         const anchor = { x: event.clientX - box.left, y: event.clientY - box.top };
-        // A native wheel listener's update would render at a lower priority, possibly a frame after the
-        // transform (set at once in setView): render now, so the zoom panel's % keeps up.
-        flushSync(() => zoomAround((zoom) => zoom * wheelZoomFactor(dy), anchor));
+        const current = viewRef.current;
+        setView(zoomAt(current, anchor, current.zoom * wheelZoomFactor(dy)), true);
         return;
       }
       // Shift turns a vertical wheel sideways where the system has not already done so.
-      if (event.shiftKey && dx === 0) setView(panBy(viewRef.current, -dy, 0));
-      else setView(panBy(viewRef.current, -dx, -dy));
+      if (event.shiftKey && dx === 0) setView(panBy(viewRef.current, -dy, 0), true);
+      else setView(panBy(viewRef.current, -dx, -dy), true);
     };
     root.addEventListener('wheel', onWheel, { passive: false });
     return () => root.removeEventListener('wheel', onWheel);
-  }, [setView, zoomAround]);
+  }, [setView]);
 
   // Scrolling the area (focus moving to something off screen, `scrollIntoScroller`) pans instead.
   useEffect(() => {
@@ -427,73 +510,211 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
       const { dx, dy } = (event as CustomEvent<PanEventDetail>).detail;
       setView(panBy(viewRef.current, -dx, -dy));
     };
+    // Same-document camera request, restricted to an opted-in development preview.
+    const onGuide = (event: Event) => focus((event as CustomEvent<ClientBox>).detail, undefined, true);
+    if (document.querySelector('meta[name="colab-guidance"]')) root.addEventListener('colab-guide-focus', onGuide);
     root.addEventListener('scroll', onScroll);
     root.addEventListener(PAN_EVENT, onPan);
     return () => {
+      root.removeEventListener('colab-guide-focus', onGuide);
       root.removeEventListener('scroll', onScroll);
       root.removeEventListener(PAN_EVENT, onPan);
     };
-  }, [setView]);
+  }, [setView, focus]);
 
-  // Space held (outside text boxes and buttons): drag anywhere to pan.
-  const spaceRef = useRef(false);
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== ' ' || event.repeat || isTyping(event) || isCollectionParked()) return;
-      const target = event.target as Element | null;
-      if (target?.closest('button, a, [role="switch"], [role="slider"], [role="menuitemradio"]')) return;
-      spaceRef.current = true;
-      setSpace(true);
-      if (rootRef.current?.contains(target) || target === document.body) event.preventDefault();
+  const stopPan = useRef<(() => void) | null>(null);
+  const beginPan = useCallback(
+    (event: PointerEvent, anywhere: boolean, onBackground: boolean, child?: Window) => {
+      const root = rootRef.current!;
+      if (stopPan.current) return;
+      // Pointer deselection is not keyboard navigation. Leave the tab stop in
+      // place without transferring :focus-visible from a keyboard move handle.
+      const focused = root.ownerDocument.activeElement;
+      if (!anywhere && onBackground && focused instanceof HTMLElement && root.contains(focused)) focused.blur();
+      // Pointer capture belongs to the document where the press occurred.
+      // A captured story moves with the camera, so its client coordinates
+      // must be mapped back to the canvas, including its current zoom.
+      const { pointerId } = event;
+      const capture = child?.document.documentElement ?? root;
+      const frame = child?.frameElement as HTMLIFrameElement | null;
+      const point = (e: PointerEvent) =>
+        frame && e.currentTarget === child
+          ? framePointInPage(frame, e.clientX, e.clientY)
+          : { x: e.clientX, y: e.clientY };
+      capture.setPointerCapture(pointerId);
+      const life = new AbortController();
+      let last = point(event);
+      let moving = anywhere;
+      if (moving) setPanning(true);
+      const onMove = (move: PointerEvent) => {
+        if (move.pointerId !== pointerId) return;
+        const now = point(move);
+        if (!moving) {
+          if (Math.hypot(now.x - last.x, now.y - last.y) < 3) return;
+          moving = true;
+          setPanning(true);
+        }
+        setView(panBy(viewRef.current, now.x - last.x, now.y - last.y), true);
+        last = now;
+      };
+      const stop = () => {
+        stopPan.current = null;
+        life.abort();
+        if (capture.hasPointerCapture(pointerId)) capture.releasePointerCapture(pointerId);
+        setPanning(false);
+      };
+      const onEnd = (end: PointerEvent) => {
+        if (end.pointerId === pointerId) stop();
+      };
+      stopPan.current = stop;
+      const options = { capture: true, signal: life.signal };
+      for (const view of child ? [window, child] : [window]) {
+        view.addEventListener('pointermove', onMove, options);
+        view.addEventListener('pointerup', onEnd, options);
+        view.addEventListener('pointercancel', onEnd, options);
+        view.addEventListener('lostpointercapture', onEnd, options);
+        view.addEventListener('pagehide', stop, options);
+      }
+    },
+    [setView],
+  );
+
+  const parked = useParked(collectionId);
+  // The manager, canvas and individual story documents can each have keyboard focus.
+  // Never move focus to arm the hand. Only hand mode bypasses iframe hit testing.
+  useLayoutEffect(() => {
+    if (parked) return;
+    const root = rootRef.current!;
+    const manager = window.frameElement?.id === 'storybook-preview-iframe' ? window.parent : null;
+    let held = false;
+    let hand = false;
+    const sync = () => root.toggleAttribute('data-space', held || hand);
+    const blur = () => {
+      held = hand = false;
+      sync();
+      stopPan.current?.();
     };
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (event.key !== ' ') return;
-      spaceRef.current = false;
-      setSpace(false);
+    let pointerControl: Element | null = null;
+    const key = (event: KeyboardEvent) => {
+      if (event.type === 'keyup') {
+        if (event.code === 'Space' || event.key === ' ') {
+          held = false;
+          sync();
+        }
+        return;
+      }
+      if (event.key === 'Tab') {
+        pointerControl = null;
+        blur();
+        return;
+      }
+      if (event.repeat && event.code === 'Space' && held) event.preventDefault();
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.repeat ||
+        isTyping(event) ||
+        isCollectionParked(collectionId)
+      )
+        return;
+      const target = event.target as HTMLElement | null;
+      if (
+        !target?.closest ||
+        target.isContentEditable ||
+        target.closest('[role="textbox"], [role="slider"], [role="menu"], [role="dialog"], [role="combobox"]')
+      )
+        return;
+      // A mouse click on Fit or Live can leave a toolbar button focused.
+      // Preserve keyboard activation unless the pointer moved onto the canvas.
+      if (
+        (event.key === ' ' || target.ownerDocument !== document) &&
+        target.closest('button, [role="button"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"]') &&
+        !(target === pointerControl && root.matches(':hover') && !target.matches(':hover'))
+      )
+        return;
+      if (target.ownerDocument === document && target !== document.body && !root.contains(target)) return;
+      if (root.hasAttribute('data-selecting') && (event.key === ' ' || event.key === 'h')) stopPan.current?.();
+      if (event.key === ' ') held = true;
+      else if (event.key === 'h') hand = true;
+      else if ((event.key === 'v' || event.key === 'Escape') && (hand || held || stopPan.current)) blur();
+      else if (event.shiftKey && event.code === 'Digit1') fit();
+      else if (event.shiftKey && event.code === 'Digit2') {
+        const rects = Array.from(root.querySelectorAll('[data-colab-item][data-selected]'), (item) =>
+          item.getBoundingClientRect(),
+        );
+        if (!rects.length) return;
+        const left = Math.min(...rects.map((r) => r.left)),
+          top = Math.min(...rects.map((r) => r.top));
+        focus({
+          left,
+          top,
+          width: Math.max(...rects.map((r) => r.right)) - left,
+          height: Math.max(...rects.map((r) => r.bottom)) - top,
+        });
+      } else return;
+      event.preventDefault();
+      event.stopPropagation();
+      sync();
     };
-    const onBlur = () => {
-      spaceRef.current = false;
-      setSpace(false);
+    const managerKey = (event: KeyboardEvent) => {
+      if (
+        event.type === 'keyup' ||
+        ((event.target === manager?.document.body || event.target === manager?.document.documentElement) &&
+          root.matches(':hover'))
+      )
+        key(event);
     };
-    document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
+    canvasInputs.set(root, {
+      key,
+      blur,
+      middle(event, win) {
+        event.preventDefault();
+        event.stopPropagation();
+        beginPan(event, true, false, win);
+      },
+    });
+    const life = new AbortController();
+    const options = { signal: life.signal };
+    root.addEventListener(
+      'pointerdown',
+      (event) => {
+        pointerControl = (event.target as Element).closest('button, [role="switch"]');
+      },
+      { ...options, capture: true },
+    );
+    document.addEventListener('keydown', key, options);
+    document.addEventListener('keyup', key, { ...options, capture: true });
+    window.addEventListener('blur', blur, options);
+    document.addEventListener('visibilitychange', blur, options);
+    manager?.addEventListener('keydown', managerKey, { ...options, capture: true });
+    manager?.addEventListener('keyup', managerKey, { ...options, capture: true });
+    manager?.addEventListener('blur', blur, options);
     return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
+      life.abort();
+      canvasInputs.delete(root);
+      blur();
     };
-  }, []);
+  }, [parked, collectionId, beginPan, fit, focus]);
 
-  // Pan by dragging: the background with the main button, or anywhere with the middle button or Space.
   const onPointerDownCapture = (event: React.PointerEvent<HTMLDivElement>) => {
     const target = event.target as Element;
     if (target.closest(CONTROLS)) return;
     const onBackground = target === rootRef.current || target === surfaceRef.current;
-    const anywhere = event.button === 1 || (event.button === 0 && spaceRef.current);
+    const anywhere = event.button === 1 || (event.button === 0 && event.currentTarget.hasAttribute('data-space'));
     if (!anywhere && !(onBackground && event.button === 0)) return;
     event.preventDefault();
     event.stopPropagation();
-    const root = rootRef.current!;
-    root.focus({ preventScroll: true });
-    root.setPointerCapture(event.pointerId);
-    let last = { x: event.clientX, y: event.clientY };
-    setPanning(true);
-    const onMove = (move: PointerEvent) => {
-      if (move.pointerId !== event.pointerId) return;
-      setView(panBy(viewRef.current, move.clientX - last.x, move.clientY - last.y));
-      last = { x: move.clientX, y: move.clientY };
-    };
-    const onEnd = (end: PointerEvent) => {
-      if (end.pointerId !== event.pointerId) return;
-      root.removeEventListener('pointermove', onMove);
-      root.removeEventListener('pointerup', onEnd);
-      root.removeEventListener('pointercancel', onEnd);
-      setPanning(false);
-    };
-    root.addEventListener('pointermove', onMove);
-    root.addEventListener('pointerup', onEnd);
-    root.addEventListener('pointercancel', onEnd);
+    if (!anywhere && onMarquee && event.pointerType !== 'touch') {
+      if (stopPan.current) return;
+      const root = event.currentTarget;
+      const focused = root.ownerDocument.activeElement;
+      if (focused instanceof HTMLElement && root.contains(focused)) focused.blur();
+      stopPan.current = startMarquee(root, event.nativeEvent, onMarquee, () => {
+        stopPan.current = null;
+      });
+      return;
+    }
+    beginPan(event.nativeEvent, anywhere, onBackground);
   };
 
   // Keys: arrows pan while the canvas itself has focus; + − 0 Shift+1 zoom anywhere on it outside text boxes.
@@ -644,10 +865,10 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
       ref={rootRef}
       data-colab-collection-scroller=""
       data-colab-canvas=""
+      data-colab-collection-id={collectionId}
       data-colab-pan=""
       data-story-frame-root=""
       data-panning={panning ? '' : undefined}
-      data-space={space ? '' : undefined}
       data-interacting={interacting ? '' : undefined}
       data-drop-active={dropActive ? '' : undefined}
       data-dots={background.dots ? '' : undefined}
@@ -656,10 +877,10 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
       role="region"
       aria-roledescription="canvas"
       aria-label={label}
-      aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - 0 Shift+1"
+      aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - 0 Shift+1 Shift+2 H V"
       style={{
-        ['--colab-unzoom' as string]: String(1 / view.zoom),
-        ...gridStyle(view),
+        ['--colab-unzoom' as string]: String(1 / initial.zoom),
+        ...gridStyle(initial),
         ...fillStyle(background, theme),
       }}
       onPointerDownCapture={onPointerDownCapture}
@@ -668,10 +889,10 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
       onFocus={onFocus}
     >
       <ThemeProvider theme={contentTheme}>
-        <Surface ref={surfaceRef} data-view="canvas" style={{ transform: transformOf(view) }}>
+        <Surface ref={surfaceRef} data-view="canvas" style={{ transform: transformOf(initial) }}>
           {children}
         </Surface>
-        {controls?.(view.zoom)}
+        {controls?.(level)}
       </ThemeProvider>
     </Root>
   );

@@ -182,10 +182,11 @@ check('a press on a partly visible story does not pan the canvas', (await transf
 await preview.locator('[data-colab-cancel="thread"]').evaluate((button) => button.click());
 await preview.locator('[data-colab-draft-pin]').waitFor({ state: 'detached', timeout: 5000 });
 
-// A whole-story thread: a press on an empty part of a story (beside the button).
+// Use the empty padding above the rendered button. The theme decorator
+// fills the row beside it, and Storybook also has hidden shell buttons.
 await reveal(page, 'item-d');
-const button = await storyElement(page, 'item-d', { selector: 'button' });
-const empty = { x: button.element.right + 60, y: button.element.top + button.element.height / 2 };
+const button = await storyElement(page, 'item-d', { selector: '#storybook-root button' });
+const empty = { x: button.element.right + 60, y: (button.frame.top + button.element.top) / 2 };
 const whole = await startThread(page, empty, 'The whole story');
 check(
   'a press on an empty part of a story starts a whole-story thread',
@@ -194,7 +195,7 @@ check(
 );
 await waitForPinState(page, whole.thread.id, 'attached');
 const [wholePin] = await pins(page, whole.thread.id);
-const wholeGeo = await storyElement(page, 'item-d', { selector: 'button' });
+const wholeGeo = await storyElement(page, 'item-d', { selector: '#storybook-root button' });
 const wholeExpected = expectedPin(
   {
     x: wholeGeo.frame.left + (whole.thread.anchor.x - wholeGeo.frame.scrollX) * wholeGeo.frame.scale,
@@ -213,6 +214,9 @@ check('… with its pin where the story was pressed', pinAt(wholePin, wholeExpec
 });
 
 // Wheel in comment mode over an inner scroll box scrolls it, not the canvas.
+// A bounded pool may have retired B while editing D. Focus it before
+// checking that its real internal scroll container consumes wheel input.
+await reveal(page, 'item-b');
 const list = await storyElement(page, 'item-b', { selector: '[data-testid="inbox-list"]' });
 const before = await transform(page);
 const scrollTopOf = () =>

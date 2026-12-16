@@ -30,6 +30,7 @@ afterEach(() => {
 function actionsMock() {
   return {
     current: {
+      draft: null,
       startDraft: vi.fn(() => true),
       nudgeDraft: vi.fn(),
       setDraftText: vi.fn(),

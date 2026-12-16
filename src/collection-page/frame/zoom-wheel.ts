@@ -6,7 +6,7 @@
  * sees it. The story's document is same-origin, so a listener there re-dispatches a zoom wheel on the
  * iframe element, at the same point in the page's coordinates. Only when the page used it (prevented
  * its default) is the story's own wheel prevented, so elsewhere the browser's zoom works as before.
- * A plain wheel stays with the story.
+ * Plain wheels in a live canvas stay with real scroll regions and custom wheel handlers.
  */
 
 /** The parts of an iframe element the mapping reads. */
@@ -37,11 +37,30 @@ export function framePointInPage(frame: FrameBox, x: number, y: number): { x: nu
 /** Whether a wheel asks to zoom: Ctrl (and a trackpad pinch) or Cmd held. */
 export const isZoomWheel = (event: Pick<WheelEvent, 'ctrlKey' | 'metaKey'>) => event.ctrlKey || event.metaKey;
 
+// Leave scrolling inside the Live story when it has a scroll surface
+// on the intended axis. This includes fixed-height frames and nested lists.
+function storyScrolls(event: WheelEvent, doc: Document) {
+  const win = doc.defaultView;
+  if (!win) return true;
+  const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY) || event.shiftKey;
+  for (const node of event.composedPath()) {
+    if (!(node instanceof win.Element)) continue;
+    if (node.matches('input, textarea, select, [contenteditable], [role="slider"]')) return true;
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth + 1 : node.scrollHeight > node.clientHeight + 1;
+    if (!overflows) continue;
+    const style = win.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    if (/^(auto|scroll|overlay)$/.test(overflow) || (node === doc.scrollingElement && overflow === 'visible'))
+      return true;
+  }
+  return false;
+}
+
 /**
  * Listens for zoom wheels in `iframe`'s current document and forwards them to the iframe element.
  * Returns the cleanup. Does nothing when the document cannot be reached (cross-origin).
  */
-export function forwardZoomWheel(iframe: HTMLIFrameElement): () => void {
+export function forwardZoomWheel(iframe: HTMLIFrameElement, pan = false): () => void {
   let view: Window | null = null;
   try {
     view = iframe.contentWindow;
@@ -53,8 +72,9 @@ export function forwardZoomWheel(iframe: HTMLIFrameElement): () => void {
   const outer = iframe.ownerDocument.defaultView;
   if (!view || !outer) return () => {};
 
+  const target = view;
   const onWheel = (event: WheelEvent) => {
-    if (!isZoomWheel(event) || event.defaultPrevented) return;
+    if (event.defaultPrevented) return;
     const at = framePointInPage(iframe, event.clientX, event.clientY);
     const forwarded = new outer.WheelEvent('wheel', {
       bubbles: true,
@@ -76,7 +96,16 @@ export function forwardZoomWheel(iframe: HTMLIFrameElement): () => void {
     if (!iframe.dispatchEvent(forwarded)) event.preventDefault();
   };
   // Capturing on the window, so a story that stops the wheel's propagation still zooms the page.
-  view.addEventListener('wheel', onWheel, { capture: true, passive: false });
-  const target = view;
-  return () => target.removeEventListener('wheel', onWheel, { capture: true });
+  const zoom = (event: WheelEvent) => {
+    if (isZoomWheel(event)) onWheel(event);
+  };
+  const scroll = (event: WheelEvent) => {
+    if (!event.defaultPrevented && !isZoomWheel(event) && !storyScrolls(event, target.document)) onWheel(event);
+  };
+  view.addEventListener('wheel', zoom, { capture: true, passive: false });
+  if (pan) view.addEventListener('wheel', scroll, { passive: false });
+  return () => {
+    target.removeEventListener('wheel', zoom, { capture: true });
+    if (pan) target.removeEventListener('wheel', scroll);
+  };
 }

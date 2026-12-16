@@ -44,8 +44,8 @@ function host(): Host {
   return created;
 }
 
-function setParked({ container }: Host, parked: boolean, { notify = true }: { notify?: boolean } = {}) {
-  setCollectionParked(parked, { notify });
+function setParked({ container, key }: Host, parked: boolean, { notify = true }: { notify?: boolean } = {}) {
+  setCollectionParked(parked, { key: key ?? undefined, notify });
   if (parked) {
     container.setAttribute(PARKED_ATTRIBUTE, '');
     container.setAttribute('inert', '');

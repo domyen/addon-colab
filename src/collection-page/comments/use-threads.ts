@@ -20,6 +20,7 @@ import { isCollectionParked } from '../parked';
 
 /** A thread being written: what it is about. Its text is kept here so a closed composer keeps it. */
 export interface Draft {
+  agent?: boolean;
   anchor: Exclude<Anchor, { type: 'collection' }>;
   /** What it is about, in a few words: `button “Delete” in Rows › Keyed`. */
   label: string;
@@ -54,6 +55,7 @@ export function useThreads({ collection, channel, onError, readOnly = false }: U
   const [draft, setDraft] = useState<Draft | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   // A request to bring the open thread into view; `n` tells one request from the next.
+  const sequence = useRef(0);
   const [reveal, setReveal] = useState<{ id: string; n: number } | null>(null);
   // Threads started here, shown until the store's change event brings them in the file.
   const [pending, setPending] = useState<readonly Thread[]>([]);
@@ -110,16 +112,17 @@ export function useThreads({ collection, channel, onError, readOnly = false }: U
    * call is refused and the draft is nudged (`nudges`) so its composer comes back instead.
    */
   const startDraft = useCallback(
-    (anchor: Draft['anchor'], label: string) => {
+    (anchor: Draft['anchor'], label: string, caption?: string) => {
+      if (caption && (readOnly || draftRef.current)) return false;
       if (draftRef.current?.text.trim()) {
         nudgeDraft();
         return false;
       }
       setOpenId(null);
-      setDraft({ anchor, label, text: '' });
+      setDraft({ anchor, label, text: caption ?? '', agent: !!caption });
       return true;
     },
-    [nudgeDraft],
+    [nudgeDraft, readOnly],
   );
 
   const setDraftText = useCallback((text: string) => {
@@ -142,7 +145,7 @@ export function useThreads({ collection, channel, onError, readOnly = false }: U
       try {
         const { thread } = await requestCollection(channel, 'addThread', {
           collectionId,
-          thread: { author: 'user', body: body.trim(), anchor: current.anchor },
+          thread: { author: current.agent ? 'agent' : 'user', body: body.trim(), anchor: current.anchor },
         });
         setPending((list) => [...list, thread]);
         setDraft((now) => (now?.anchor === current.anchor ? null : now));
@@ -232,7 +235,7 @@ export function useThreads({ collection, channel, onError, readOnly = false }: U
   const jump = useCallback((threadId: string) => {
     setMode(true);
     setOpenId(threadId);
-    setReveal((current) => ({ id: threadId, n: (current?.n ?? 0) + 1 }));
+    setReveal({ id: threadId, n: ++sequence.current });
   }, []);
 
   /** The page has brought request `n` into view (or given up on it). */
@@ -301,14 +304,14 @@ export function isTyping(event: KeyboardEvent): boolean {
  * in every story frame on it (a live story has focus once it is pressed). Escape is left to whatever
  * handles it first (a composer, a popover, the sidebar's open conversation).
  */
-export function useCommentModeKeys(doc: Document | null, toggle: () => void, leave: () => void) {
+export function useCommentModeKeys(doc: Document | null, toggle: () => void, leave: () => void, collectionId: string) {
   const latest = useRef({ toggle, leave });
   latest.current = { toggle, leave };
   useEffect(() => {
     if (!doc) return;
     const onKeyDown = (event: KeyboardEvent) => {
       // A parked page (kept while another story is shown, `keep-alive.tsx`) leaves the story's keys alone.
-      if (event.defaultPrevented || isTyping(event) || isCollectionParked()) return;
+      if (event.defaultPrevented || isTyping(event) || isCollectionParked(collectionId)) return;
       if (event.key === 'c' || event.key === 'C') {
         if (event.shiftKey) return;
         event.preventDefault();
@@ -319,5 +322,5 @@ export function useCommentModeKeys(doc: Document | null, toggle: () => void, lea
     };
     doc.addEventListener('keydown', onKeyDown);
     return () => doc.removeEventListener('keydown', onKeyDown);
-  }, [doc]);
+  }, [doc, collectionId]);
 }

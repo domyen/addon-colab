@@ -20,9 +20,8 @@
  * - marks the iframe `data-story-frame-open`, so the page lets it take the pointer (the canvas
  *   turns pointer events off for paused iframes without it). While a story is dragged from the
  *   sidebar the canvas turns them off for every iframe (`STORY_DRAG_EVENT`), so drops land on it.
- * Presses and keys stay blocked by Storybook's freezer. Pressing the middle button over a paused
- * story no longer pans the canvas (as over a live one); dragging its background, or holding Space,
- * still does.
+ * Storybook's freezer still blocks story input. The canvas listens for hand gestures
+ * on the frame window before the freezer (see canvas/frame-input.ts).
  */
 
 import { framePointInPage } from './zoom-wheel';
