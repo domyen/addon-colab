@@ -633,13 +633,18 @@ try {
         console.log('Retina coverage', sharp.size, 'warm downgrade samples', soft.length, soft.slice(0, 3));
         assert.equal(sharp.size, 19);
         if (overflow) {
-          const diagnostic = { budgetMiB: 48, warmDowngrades: soft.length, samples: soft };
+          const recovery = report.rows.find((row) => row.phase === 'recovery');
+          assert(recovery, 'no paced recovery sweep');
+          const fastDowngrades = soft.filter(([seq]) => seq < recovery.seq).length;
+          const diagnostic = { budgetMiB: 48, fastDowngrades, warmDowngrades: soft.length, samples: soft };
           if (dir) fs.writeFileSync(dir + '/overflow.json', JSON.stringify(diagnostic));
           console.log(
-            'OVER BUDGET – warm downgrades',
-            soft.length,
-            process.env.CANVAS_EXTRA_PRESSURE === '1' ? '(strict)' : '(diagnostic)',
+            'OVER BUDGET – fast / paced downgrades',
+            fastDowngrades,
+            soft.length - fastDowngrades,
+            process.env.CANVAS_EXTRA_PRESSURE === '1' ? '(strict)' : '(paced diagnostic)',
           );
+          assert.equal(fastDowngrades, 0, 'lost warm detail on the 52.3% reversal');
         }
         if (!overflow || process.env.CANVAS_EXTRA_PRESSURE === '1') assert.equal(soft.length, 0);
         for (const [i, r] of profile.rows.entries())

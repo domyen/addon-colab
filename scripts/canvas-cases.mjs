@@ -2,6 +2,7 @@
 export const cases = [
   ['OPEN-01', 'frame-geometry'],
   ['OPEN-02', 'progress'],
+  ['SIZE-01_RET-05', 'foreground'],
   ['KEY-02-GUTTER', 'resize-gutters'],
   ['PAN-03_KEY-02-EDGE', 'gestures'],
   ['PAN-03', 'live-zoom'],
