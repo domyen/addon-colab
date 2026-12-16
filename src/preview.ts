@@ -3,8 +3,9 @@ import { addons } from 'storybook/preview-api';
 import type { ProjectAnnotations, Renderer } from 'storybook/internal/types';
 
 import type { ChannelLike } from './channel';
+import { COLLECTION_PARAMETER } from './collection-entry';
 import { withCollectionRoute } from './collection-page/decorator';
-import { installCollectionHandoff } from './collection-page/keep-alive';
+import { installCollectionHandoff, trackCollectionRender } from './collection-page/keep-alive';
 import { prepareOverview, expire } from './collection-page/frame/atlas';
 import { installEntryReady } from './collection-page/entry-ready';
 
@@ -59,6 +60,16 @@ if (
 const preview: ProjectAnnotations<Renderer> = {
   // Collection entries render the collection page; other stories are untouched.
   decorators: [withCollectionRoute],
+  beforeEach({ id, viewMode, parameters, abortSignal }) {
+    if (
+      viewMode === 'story' &&
+      typeof parameters[COLLECTION_PARAMETER] === 'string' &&
+      typeof window !== 'undefined' &&
+      window.frameElement?.id === 'storybook-preview-iframe' &&
+      document.querySelector('meta[name="colab-fit"]')
+    )
+      return trackCollectionRender(addons.getChannel(), id, abortSignal);
+  },
 };
 
 export default preview;

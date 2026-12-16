@@ -1,10 +1,16 @@
 import React from 'react';
 
-import { STORY_CHANGED, STORY_INDEX_INVALIDATED, STORY_SPECIFIED } from 'storybook/internal/core-events';
+import {
+  SET_CURRENT_STORY,
+  STORY_CHANGED,
+  STORY_INDEX_INVALIDATED,
+  STORY_SPECIFIED,
+} from 'storybook/internal/core-events';
 import { addons, types } from 'storybook/manager-api';
 
 import { type ChannelLike, onCollectionChanged } from './channel';
-import { ADDON_ID } from './constants';
+import { ADDON_ID, COLLECTION_RETARGET } from './constants';
+import { isCollectionStoryId } from './collection-entry';
 import { BackToCollectionTool } from './manager/BackToCollectionTool';
 import { CollectionDialogHost, CollectionTool } from './manager/CollectionTool';
 import { registerAddStories } from './manager/add-stories';
@@ -44,6 +50,15 @@ installCollectionIcons();
 
 addons.register(ADDON_ID, (api) => {
   const channel = addons.getChannel();
+  // The preview receives the selection asynchronously. If the user changes
+  // their mind during a handoff, veto the abandoned reveal before the next
+  // paint. Storybook still owns navigation, history and the actual mount.
+  channel.on(SET_CURRENT_STORY, (selection?: { storyId?: string; viewMode?: string }) => {
+    if (selection?.viewMode !== 'story' || !isCollectionStoryId(selection.storyId)) return;
+    const frame = document.querySelector<HTMLIFrameElement>('#storybook-preview-iframe');
+    const cover = frame?.contentDocument?.querySelector('[data-colab-handoff]');
+    cover?.dispatchEvent(new CustomEvent(COLLECTION_RETARGET, { detail: selection.storyId }));
+  });
   // Collection pages follow the manager's theme, not the system colour scheme.
   installManagerTheme(channel as ChannelLike);
   // Storybook's zoom stays at 100% on collection pages, where its toolbar is hidden.

@@ -9,3 +9,6 @@ export const STORY_DRAG_TYPE = 'application/x-storybook-story';
  * reach the page even over a paused story that takes the pointer (`frame/paused-frame.ts`).
  */
 export const STORY_DRAG_EVENT = `${ADDON_ID}/story-drag`;
+
+/** Same-origin notification to a preview that is already holding a collection cover. */
+export const COLLECTION_RETARGET = `${ADDON_ID}/collection-retarget`;

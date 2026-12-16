@@ -7,8 +7,9 @@ import React, { useLayoutEffect } from 'react';
 import { flushSync } from 'react-dom';
 import { type Root, createRoot } from 'react-dom/client';
 
-import { SET_CURRENT_STORY, STORY_MISSING } from 'storybook/internal/core-events';
+import { SET_CURRENT_STORY, STORY_MISSING, STORY_RENDER_PHASE_CHANGED } from 'storybook/internal/core-events';
 
+import { COLLECTION_RETARGET } from '../constants';
 import { collectionStoryId } from '../collection-entry';
 import type { ChannelLike } from '../channel';
 import { isCollectionParked, setCollectionParked } from './parked';
@@ -55,13 +56,51 @@ function handoffState(): HandoffState {
   return ((globalThis as { [HANDOFF]?: HandoffState })[HANDOFF] ??= {});
 }
 
+// Storybook aborts the old render before awaiting beforeEach cleanups. Its
+// subsequent short teardown poll can expire before React commits an interrupted
+// mount, reloading the whole preview. Only join that mount, never its images,
+// play function or successor. The normal reload fallback still owns a hung render.
+export function trackCollectionRender(channel: ChannelLike, id: string, signal: AbortSignal) {
+  let rendering: number | undefined;
+  let finish: (() => void) | undefined;
+  const detach = () => channel.off(STORY_RENDER_PHASE_CHANGED, phase);
+  const phase = (event: { storyId: string; renderId: number; newPhase: string }) => {
+    if (event.storyId !== id) return;
+    if (event.newPhase === 'rendering') {
+      rendering ??= event.renderId;
+    } else if (rendering !== undefined && event.renderId === rendering) {
+      rendering = undefined;
+      detach();
+      finish?.();
+    }
+  };
+  channel.on(STORY_RENDER_PHASE_CHANGED, phase);
+  return () => {
+    const cover = handoffState().cover;
+    if (rendering === undefined || !signal.aborted || !cover || cover.target === id) {
+      detach();
+      return;
+    }
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        detach();
+        resolve();
+      }, 200);
+      finish = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+  };
+}
+
 export function installCollectionHandoff(channel: ChannelLike): void {
   const state = handoffState();
   // Manager preview only. Child frames do not receive the manager’s outer selection request.
   if (state.installed || typeof window === 'undefined' || window.frameElement?.id !== 'storybook-preview-iframe')
     return;
   state.installed = true;
-  channel.on(SET_CURRENT_STORY, (selection: { storyId?: string; viewMode?: string } | undefined) => {
+  const select = (selection: { storyId?: string; viewMode?: string } | undefined) => {
     if (selection?.storyId === state.nextStory && selection?.viewMode === 'story') return;
     state.nextStory =
       selection?.viewMode === 'story' && /^colab-collection-[a-z0-9-]+--collection$/.test(selection.storyId ?? '')
@@ -89,7 +128,17 @@ export function installCollectionHandoff(channel: ChannelLike): void {
     // Storybook can paint its native preparing screen before the old story's
     // cleanup runs. Lease the old paint at selection time on a cold switch.
     if (current) keepPaint(current, state.nextStory);
-  });
+  };
+  channel.on(SET_CURRENT_STORY, select);
+  document.addEventListener(
+    COLLECTION_RETARGET,
+    (event) => {
+      const storyId = (event as CustomEvent<string>).detail;
+      if (state.cover && event.target === state.cover.from.container && typeof storyId === 'string')
+        select({ storyId, viewMode: 'story' });
+    },
+    true,
+  );
   channel.on(STORY_MISSING, (id: unknown) => {
     if (id === state.cover?.target) state.cover?.stop();
   });

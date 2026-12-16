@@ -4,9 +4,16 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Channel } from 'storybook/internal/channels';
-import { SET_CURRENT_STORY } from 'storybook/internal/core-events';
+import { SET_CURRENT_STORY, STORY_RENDER_PHASE_CHANGED } from 'storybook/internal/core-events';
 
-import { installCollectionHandoff, PARKED_ATTRIBUTE, parkKeptPage, showKeptPage } from './keep-alive';
+import { COLLECTION_RETARGET } from '../constants';
+import {
+  installCollectionHandoff,
+  PARKED_ATTRIBUTE,
+  parkKeptPage,
+  showKeptPage,
+  trackCollectionRender,
+} from './keep-alive';
 import { isCollectionParked, onCollectionShown } from './parked';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -144,6 +151,60 @@ describe('keep-alive', () => {
       expect(isCollectionParked('b')).toBe(true);
       expect(source.hasAttribute('inert')).toBe(false);
       expect(source.hasAttribute('data-colab-handoff')).toBe(false);
+    });
+  });
+
+  it('waits for the interrupted mount only, without admitting a late destination', async () => {
+    await withHandoff(async (source) => {
+      const storyId = 'colab-collection-b--collection';
+      const controller = new AbortController();
+      const cleanup = trackCollectionRender(channel, storyId, controller.signal);
+      const phase = (renderId: number, newPhase: string) =>
+        channel.emit(STORY_RENDER_PHASE_CHANGED, { storyId, renderId, newPhase });
+      phase(1, 'rendering');
+      // The manager can retarget before its channel message reaches the preview.
+      source.dispatchEvent(new CustomEvent(COLLECTION_RETARGET, { detail: 'colab-collection-a--collection' }));
+      await show('b');
+      expect(document.querySelector('[data-colab-kept="b"][data-colab-incoming]')).toBeNull();
+      expect(source.hasAttribute('data-colab-handoff')).toBe(true);
+      expect(isCollectionParked('b')).toBe(true);
+      select('a');
+      controller.abort();
+      const done = vi.fn();
+      const wait = Promise.resolve(cleanup()).then(done);
+      phase(2, 'aborted');
+      await Promise.resolve();
+      expect(done).not.toHaveBeenCalled();
+      phase(1, 'aborted');
+      await wait;
+      expect(done).toHaveBeenCalledTimes(1);
+      await show('a');
+      expect(kept()).toBe(source);
+      expect(isCollectionParked('a')).toBe(false);
+    });
+  });
+
+  it('does not postpone normal teardown or wait indefinitely for a stalled render', async () => {
+    await withHandoff(async () => {
+      const storyId = 'colab-collection-a--collection';
+      const phase = (newPhase: string) => channel.emit(STORY_RENDER_PHASE_CHANGED, { storyId, renderId: 1, newPhase });
+      const controller = new AbortController();
+      const normal = trackCollectionRender(channel, storyId, controller.signal);
+      phase('rendering');
+      phase('completing');
+      const stalled = trackCollectionRender(channel, storyId, controller.signal);
+      phase('rendering');
+      controller.abort();
+      expect(normal()).toBeUndefined();
+      vi.useFakeTimers();
+      try {
+        const pending = stalled();
+        expect(pending).toBeInstanceOf(Promise);
+        await vi.advanceTimersByTimeAsync(200);
+        await pending;
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
