@@ -42,14 +42,30 @@ async function place(positions) {
   await new Promise((resolve) => setTimeout(resolve, 600));
 }
 
-async function open(page, zoom) {
+async function open(page, zoom, { resize = false } = {}) {
   await page.evaluate((zoom) => {
     const win = document.querySelector('#storybook-preview-iframe').contentWindow;
     win.sessionStorage.setItem('addon-colab/canvas-viewport/collection', JSON.stringify({ x: 40, y: 40, zoom }));
   }, zoom);
-  await page.reload();
+  // Moving item-1 selects it in the URL. Reloading that link after repositioning it can
+  // correctly pan item-0's width rail offscreen. Start resize trials at the collection URL.
+  if (resize) await page.goto(COLLECTION_URL);
+  else await page.reload();
   await waitForCollection(page, 2);
-  await page.waitForTimeout(1200);
+  if (!resize) await page.waitForTimeout(1200);
+  else {
+    const root = page.frameLocator('#storybook-preview-iframe').locator('[data-colab-canvas]');
+    await root.locator('[data-colab-item="item-0"] [data-story-frame-status="ready"]').waitFor({ timeout: 5000 });
+    const camera = await root.locator('[data-view=canvas]').evaluate((el) => {
+      const m = new DOMMatrix(el.style.transform);
+      return { x: m.e, y: m.f, zoom: m.a };
+    });
+    check(
+      'resize opens at the requested camera without a stale frame link',
+      !new URL(page.url()).searchParams.has('frame') && camera.x === 40 && camera.y === 40 && camera.zoom === zoom,
+      { url: page.url(), camera, zoom },
+    );
+  }
 }
 
 const inPage = (page, fn, arg) =>
@@ -209,7 +225,11 @@ async function dragBy(page, { dx, dy, keys = [], during }) {
 // px down would snap and guide on y too; with Shift y stays put and only x snaps and guides.
 for (const dx of [1, -1]) {
   const side = dx > 0 ? 'right' : 'left';
-  await place(dx > 0 ? { 'item-0': { x: 700, y: 0 }, 'item-1': { x: 0, y: 0 } } : { 'item-0': { x: 0, y: 0 }, 'item-1': { x: 900, y: 0 } });
+  await place(
+    dx > 0
+      ? { 'item-0': { x: 700, y: 0 }, 'item-1': { x: 0, y: 0 } }
+      : { 'item-0': { x: 0, y: 0 }, 'item-1': { x: 900, y: 0 } },
+  );
   await open(page, 1);
   const s = await state(page);
   const target = s.items['item-0'];
@@ -328,6 +348,18 @@ async function resizeTo(page, edge, { by = OFF.x, alt = false, during } = {}) {
   const own = before.items['item-0'];
   const handle = await handleOf(page);
   const from = { x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 };
+  // Check the unassisted point in both documents before pressing. Don't scroll or force a hit.
+  const probe = await page.evaluateHandle(({ x, y }) => {
+    const preview = document.querySelector('#storybook-preview-iframe');
+    const box = preview.getBoundingClientRect();
+    const doc = preview.contentDocument;
+    const rail = doc.querySelector('[data-colab-item="item-0"] [data-colab-width-handle]');
+    const hit = document.elementFromPoint(x, y) === preview && doc.elementFromPoint(x - box.x, y - box.y) === rail;
+    const events = [];
+    for (const type of ['pointerdown', 'gotpointercapture', 'pointercancel', 'pointerup', 'lostpointercapture'])
+      rail.addEventListener(type, () => events.push(type), { once: true });
+    return { hit, events };
+  }, from);
   const dx = (edge - (own.x + own.width)) * zoom + by;
   if (alt) await page.keyboard.down('Alt');
   await page.mouse.move(from.x, from.y);
@@ -342,6 +374,15 @@ async function resizeTo(page, edge, { by = OFF.x, alt = false, during } = {}) {
   await page.waitForTimeout(400);
   result.after = await state(page);
   result.afterWidth = await widthState(page);
+  const pointer = await probe.jsonValue();
+  await probe.dispose();
+  const evidence = { zoom, edge, by, alt, from, dx, handle, pointer, mid: result.midWidth, after: result.afterWidth };
+  console.log('KEY-02 resize', JSON.stringify(evidence));
+  check(
+    'the visible width rail captures and releases the drag',
+    pointer.hit && pointer.events.join(' ') === 'pointerdown gotpointercapture pointerup lostpointercapture',
+    evidence,
+  );
   return result;
 }
 
@@ -353,7 +394,7 @@ let boxWidth = 0;
 for (const zoom of [0.25, 1, 2]) {
   const at = `resize ${zoom * 100}%`;
   await place(besideRight);
-  await open(page, zoom);
+  await open(page, zoom, { resize: true });
   const s = await state(page);
   const edge = right(s.items['item-1']);
   boxWidth = s.items['item-1'].width;
@@ -379,7 +420,7 @@ for (const zoom of [0.25, 1, 2]) {
   // Where the other story's right edge was above.
   const edge = -100 + boxWidth;
   await place({ 'item-0': { x: 0, y: 0 }, 'item-1': { x: edge, y: 500 } });
-  await open(page, 1);
+  await open(page, 1, { resize: true });
   const { mid } = await resizeTo(page, edge, { by: -5 });
   check(
     "the right edge snaps to the other story's left edge, with a guide",
@@ -391,7 +432,7 @@ for (const zoom of [0.25, 1, 2]) {
 // A viewport width still snaps and is named; the other story is far away.
 {
   await place({ 'item-0': { x: 0, y: 0 }, 'item-1': { x: 2000, y: 2000 } });
-  await open(page, 1);
+  await open(page, 1, { resize: true });
   const own = (await state(page)).items['item-0'];
   const extra = own.width - (await widthState(page)).now;
   const { midWidth, afterWidth } = await resizeTo(page, own.x + 414 + extra, { by: 3 });
@@ -405,7 +446,7 @@ for (const zoom of [0.25, 1, 2]) {
 // Alt turns off both kinds of snapping.
 {
   await place(besideRight);
-  await open(page, 1);
+  await open(page, 1, { resize: true });
   const edge = right((await state(page)).items['item-1']);
   const { mid } = await resizeTo(page, edge, { alt: true });
   check(
@@ -414,7 +455,7 @@ for (const zoom of [0.25, 1, 2]) {
     { shown: right(mid.items['item-0']), edge, guides: mid.guides },
   );
   await place({ 'item-0': { x: 0, y: 0 }, 'item-1': { x: 2000, y: 2000 } });
-  await open(page, 1);
+  await open(page, 1, { resize: true });
   const own = (await state(page)).items['item-0'];
   const extra = own.width - (await widthState(page)).now;
   const { midWidth } = await resizeTo(page, own.x + 414 + extra, { by: 3, alt: true });
@@ -422,7 +463,7 @@ for (const zoom of [0.25, 1, 2]) {
 }
 {
   await place(besideRight);
-  await open(page, 1);
+  await open(page, 1, { resize: true });
   const edge = right((await state(page)).items['item-1']);
   const { mid, extra } = await resizeTo(page, edge, {
     during: async () => {

@@ -111,6 +111,14 @@ Run [collection-gestures](../../scripts/check-collection-gestures.mjs) at DPR 1 
 2. At 100% zoom place a Live button 2 CSS px from the iframe’s right edge, 3 px from the top. At vertical center press 2 px inside the button’s right edge, **4 px inside the frame**. Verify the parent hit is the iframe and the child hit is the button. Require one activation, no draft, resize or camera movement, then exactly one further activation on Space.
 3. Press the center of the full 12 screen px exterior width rail and drag outward. Require a width preview and no child activation. Escape must restore the previous width. Retain the keyboard slider and drag checks in `collection-canvas-width`.
 
+### KEY-02-SNAP
+
+Run [collection-snap](../../scripts/check-collection-snap.mjs) alongside [viewport-menu](../../scripts/check-collection-viewport-menu.mjs). Keep three distinct outcomes.
+
+1. Set the camera to (40, 40) on the collection URL without a selected frame. At 25%, 100% and 200%, measure the visible exterior width rail on item zero. Verify the center hits that rail in the manager and preview before pressing. Require a single pointer capture through release without cancellation. Moving the right edge four screen pixels past the other story’s right edge must snap it to world x=382 with a one-pixel guide. Check the guide disappears on release, and Alt bypasses snapping.
+2. At 100% drag the same rail to a requested width of 417. Verify the temporary width snaps to 414, names Large mobile and remains 414 on release. With Alt it must stay 417. Independently choose Large mobile from the viewport menu and verify the saved choice, body and visible child at 414.
+3. As a diagnostic control, leave item one selected before moving it below the fold or to (2000, 2000) and reload the selected link. The camera may correctly reveal that story. Log the resulting transform and actual hit target. A press outside the viewport gives no evidence of a resize. Preserve the failure and rerun from the intended unselected camera. Never force the click or change the Live control hit area to make the test pass.
+
 ### Responsive bodies and deferred children
 
 In `viewport-menu`, keep the saved setting, body client width, screen rectangle, intersection, child width, document, story ID and readiness separate. Inspect the `SIZE-01` log with matching numbered layout, entry and settled images. For the 700 px grid and columns case, a missing child alone leaves the test incomplete. Require all three bodies at 700, every mounted child at 700 and every intersecting child ready with the expected content. Pan the initially clipped-out item into view and verify its own visible child at 700. Repeat for mixed widths, Auto and story overrides. Entry images follow a poll and can miss a transient. Capture the complete gesture separately, including the trip back to a previously painted body at unchanged width.
