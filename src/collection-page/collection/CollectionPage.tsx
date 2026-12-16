@@ -137,6 +137,8 @@ import { openThreadOrder, stepThread } from '../comments/thread-list';
 import { type Draft, isTyping, useCommentModeKeys, useThreads } from '../comments/use-threads';
 import { isCollectionParked, onCollectionShown, useParked } from '../parked';
 import { frameSizeKey, readFrameSize, rememberFrameSize } from '../frame/frame-size';
+import { storyFrameUrl } from '../frame/frame-url';
+import { OverviewScope, useOverview, estimate, expire } from '../frame/atlas';
 import { StoryFrame, storyBodyHeight, storyFrameTitles } from '../frame/StoryFrame';
 import { CollectionNameMenu } from './CollectionNameMenu';
 import { CollectionToolbar } from './CollectionToolbar';
@@ -496,6 +498,19 @@ const CollectionItem = memo(function CollectionItem({
         }
       }}
       onClickCapture={(event) => {
+        const el = event.target as Element;
+        if (
+          !readOnly &&
+          event.button === 0 &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          el.closest('[data-status]')?.querySelector('[data-colab-photo]') &&
+          !el.closest('[data-colab-canvas]')?.matches('[data-panning],[data-space],[data-interacting]')
+        ) {
+          commentActions.current?.pressPreview?.(item.id, event.shiftKey, event.detail === 2 && !event.shiftKey);
+          return;
+        }
         if (
           event.shiftKey &&
           event.button === 0 &&
@@ -532,12 +547,15 @@ const CollectionItem = memo(function CollectionItem({
         globals={globals}
         hold={frame.pending}
         inspecting={inspecting}
+        requireReal={commentMode || !!threads?.length || !!openThread || moving || !!draft}
+        parkOverview={parked && !!document.querySelector('meta[name="colab-fit"]')}
         overlay={(frame) => (
           <FrameComments
             itemId={item.id}
             storyId={item.storyId}
             storyName={titles.short}
             parked={parked}
+            still={frame.still}
             iframe={parked ? null : frame.iframe}
             status={frame.status}
             live={live}
@@ -680,7 +698,23 @@ const CollectionItem = memo(function CollectionItem({
   );
 });
 
-export function CollectionPage({
+export function CollectionPage(props: CollectionPageProps) {
+  const wait = useOverview();
+  useEffect(() => {
+    if (!document.querySelector('meta[name="colab-fit"]')) return;
+    props.channel.on('colab:overview-expired', expire);
+    return () => {
+      props.channel.off('colab:overview-expired', expire);
+    };
+  }, [props.channel]);
+  if (wait) return null;
+  return (
+    <OverviewScope.Provider value={true}>
+      <LoadedPage {...props} />
+    </OverviewScope.Provider>
+  );
+}
+function LoadedPage({
   collection,
   channel,
   viewports,
@@ -847,7 +881,7 @@ export function CollectionPage({
     previousFrames.current = next;
     return next;
     // frameFor reads exactly these.
-  }, [items, own, collectionChoice, options, collection.id]);
+  }, [items, own, collectionChoice, options, collection.id, frameGlobals]);
   function frameFor(
     item: StoryItem,
   ): Omit<ItemViewport, 'applyLabel' | 'appliedEverywhere' | 'autoEverywhere' | 'fromStoryFile'> {
@@ -864,7 +898,13 @@ export function CollectionPage({
     return {
       sizeKey,
       measuredWidth: previous?.width,
-      estimatedHeight: previous?.height ?? resolved.height,
+      estimatedHeight:
+        previous?.height ??
+        estimate(
+          storyFrameUrl(item.storyId, { viewport: resolved.global, globals: frameGlobals }),
+          resolved.width ?? STORY_WIDTH,
+        ) ??
+        resolved.height,
       width: (story === undefined ? previous?.width : undefined) ?? resolved.width ?? STORY_WIDTH,
       global: resolved.global,
       label: resolved.source === 'view' ? undefined : resolved.label,

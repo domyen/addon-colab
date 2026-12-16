@@ -1,0 +1,342 @@
+import { PassiveWork } from './activity';
+import { matchingRender } from './signature';
+import { AssetCache } from './asset-cache';
+import React, { useState, useLayoutEffect, type RefObject } from 'react';
+import { CANVAS_MOVED_EVENT } from '../comments/frame-geometry';
+type Level = { key: string; bucket: number; cols: number; rows: number; zoom: number; dx: number; dy: number };
+type Row = { path: string; width: number; height: number; levels: Level[] };
+type Atlas = { sig: string; scheme: string; agent: string; motion: boolean; dpr: number; rows: Row[] };
+const path = '/__colab_fit';
+export const OverviewScope = React.createContext(false);
+const cache = new AssetCache(4 * 1024 * 1024);
+let index: Atlas | undefined;
+let pending: Promise<void> | undefined;
+let disabled = false;
+const revisions = new Set<() => void>();
+const headers = (key: string) => ({ 'x-colab-fit': key, 'x-colab-revision': index?.sig ?? '' });
+function enabled() {
+  return (
+    typeof document !== 'undefined' &&
+    location.protocol === 'http:' &&
+    location.hostname === '127.0.0.1' &&
+    !!document.querySelector('meta[name="colab-fit"]') &&
+    !disabled
+  );
+}
+function unchanged() {
+  return (
+    index &&
+    index.dpr === devicePixelRatio &&
+    index.agent === navigator.userAgent &&
+    index.scheme === (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light') &&
+    index.motion === matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+export function invalidate() {
+  if (disabled) return;
+  cache.clear();
+  disabled = true;
+  index = undefined;
+  for (const fn of revisions) fn();
+}
+export function expire(keys: unknown) {
+  if (!index || !keys || typeof keys !== 'object') return invalidate();
+  for (const row of index.rows) {
+    row.levels = row.levels.map((l) => {
+      const next = (keys as Record<string, unknown>)[l.key];
+      if (typeof next !== 'string' || !/^[a-f0-9]{64}\.png$/.test(next)) return l;
+      cache.remove(l.key);
+      return { ...l, key: next };
+    });
+  }
+  for (const fn of revisions) fn();
+}
+export function useOverview() {
+  const should = enabled();
+  const [wait, set] = useState(should && !index);
+  useLayoutEffect(() => {
+    if (!should) return;
+    let alive = true;
+    pending ??= fetch(path, {
+      method: 'POST',
+      headers: headers('manifest'),
+      cache: 'no-store',
+      credentials: 'omit',
+      mode: 'same-origin',
+      redirect: 'error',
+      signal: AbortSignal.timeout(1200),
+    })
+      .then(async (r) => {
+        if (!r.ok || r.headers.get('Content-Type') !== 'application/json') throw Error();
+        const data: Atlas = await r.json();
+        if (!disabled && data.rows.length > 0 && data.rows.length <= 128) index = data;
+        if (!unchanged()) invalidate();
+      })
+      .catch(invalidate);
+    void pending.then(() => {
+      if (alive) set(false);
+    });
+    const media = matchMedia('(prefers-reduced-motion: reduce)');
+    const resize = () => {
+      if (index && !unchanged()) invalidate();
+    };
+    window.addEventListener('resize', resize);
+    media.addEventListener('change', resize);
+    const scheme = matchMedia('(prefers-color-scheme:dark)');
+    scheme.addEventListener('change', resize);
+    return () => {
+      alive = false;
+      window.removeEventListener('resize', resize);
+      media.removeEventListener('change', resize);
+      scheme.removeEventListener('change', resize);
+    };
+  }, [should]);
+  return should && wait;
+}
+export function estimate(src: string, width: number) {
+  if (index && unchanged()) return matchingRender(index.rows, location.origin, src, width)?.height;
+}
+type Photo = { row: Row; level: Level; url: string };
+const work = new PassiveWork();
+const loads = new Map<string, () => void>();
+let activeBytes = 0;
+function unload(key: string) {
+  loads.get(key)?.();
+  loads.delete(key);
+}
+async function decode(level: Level, signal: AbortSignal) {
+  const bytes = level.cols * level.rows * 4;
+  if (activeBytes + bytes > 48 * 1024 * 1024) throw Error();
+  activeBytes += bytes;
+  let url = '';
+  const release = () => {
+    activeBytes -= bytes;
+    if (url) URL.revokeObjectURL(url);
+  };
+  try {
+    const blob = await work.run(signal, () =>
+      cache.read(level.key, async () => {
+        const res = await fetch(path, {
+          method: 'POST',
+          headers: headers(level.key),
+          mode: 'same-origin',
+          credentials: 'omit',
+          cache: 'no-store',
+          redirect: 'error',
+          signal: AbortSignal.timeout(2000),
+        });
+        if (!res.ok || res.headers.get('Content-Type') !== 'image/png') throw Error();
+        return res.blob();
+      }),
+    );
+    if (signal.aborted) throw Error();
+    await work.run(signal, async () => {
+      url = URL.createObjectURL(blob);
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      if (signal.aborted || !unchanged() || level.cols !== image.naturalWidth || level.rows !== image.naturalHeight)
+        throw Error();
+    });
+    loads.set(url, release);
+    return url;
+  } catch (e) {
+    release();
+    throw e;
+  }
+}
+type View = { wake: boolean; photo?: Photo };
+const real = { wake: true };
+const dormant = { wake: false };
+const updates = new Set<() => void>();
+let task = 0;
+const observers = new Map<Element, { count: number; observer: MutationObserver }>();
+function observe(root: Element) {
+  let entry = observers.get(root);
+  if (!entry) {
+    const observer = new MutationObserver(schedule);
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ['data-selected', 'data-colab-tour-mode', 'data-colab-position'],
+      subtree: true,
+    });
+    const host = root.closest('[data-colab-kept]');
+    if (host) observer.observe(host, { attributes: true, attributeFilter: ['data-colab-parked'] });
+    entry = { count: 0, observer };
+    observers.set(root, entry);
+    root.addEventListener(CANVAS_MOVED_EVENT, moved);
+    root.addEventListener('colab-tour-wake', moved, true);
+  }
+  entry.count++;
+  return () => {
+    if (!--entry.count) {
+      entry.observer.disconnect();
+      root.removeEventListener(CANVAS_MOVED_EVENT, moved);
+      root.removeEventListener('colab-tour-wake', moved, true);
+      observers.delete(root);
+    }
+  };
+}
+function reconcile() {
+  for (const fn of updates) fn();
+}
+function moved() {
+  work.hold(reconcile);
+}
+function schedule() {
+  if (task) return;
+  task = requestAnimationFrame(() => {
+    task = 0;
+    reconcile();
+  });
+}
+export function usePhoto(
+  ref: RefObject<HTMLElement | null>,
+  src: string,
+  width: number,
+  height: number | undefined,
+  active: boolean,
+  allow: boolean,
+) {
+  const [view, set] = useState<View>(dormant);
+
+  const intent = React.useRef(active);
+  intent.current = active;
+  useLayoutEffect(() => {
+    if (index) schedule();
+  }, [active]);
+  const scoped = React.useContext(OverviewScope);
+  const row = scoped && allow && index && matchingRender(index.rows, location.origin, src, width, height);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const root = el?.closest<HTMLElement>('[data-colab-canvas]');
+    if (!row || !el || !root) {
+      set(dormant);
+      return;
+    }
+    const item = el.closest('[data-colab-item]');
+    let photo: Photo | undefined, loading: AbortController | undefined, key: string | undefined;
+    const stop = () => {
+      loading?.abort();
+      loading = undefined;
+      key = undefined;
+    };
+    const retire = () => {
+      stop();
+      if (photo) unload(photo.url);
+      photo = undefined;
+    };
+    const fail = () => {
+      retire();
+      set(real);
+    };
+    const sync = () => {
+      if (!unchanged() || !row.levels.length) {
+        fail();
+        return;
+      }
+      if (root.closest('[data-colab-parked]')) {
+        stop();
+        return;
+      }
+      const b = el.getBoundingClientRect(),
+        v = root.getBoundingClientRect();
+      if (!v.width || !v.height || !b.width) return;
+      const inView = b.left < v.right && b.right > v.left && b.top < v.bottom && b.bottom > v.top;
+      const z = b.width / (el.offsetWidth || 1);
+      const neighbor =
+        !root.hasAttribute('data-colab-tour-mode') &&
+        !!(
+          item?.previousElementSibling?.hasAttribute('data-selected') ||
+          item?.nextElementSibling?.hasAttribute('data-selected')
+        );
+      const wake = intent.current || neighbor;
+      if (!inView) {
+        retire();
+        set(wake ? real : dormant);
+        return;
+      }
+      // A frozen real document always wins above the highest detail level.
+      const available = row.levels.filter((l) => l.zoom >= z - 0.00025);
+      const choice = available[available.length - 1];
+      const exact = choice && Math.abs(z - choice.zoom) < 0.00025;
+      const level =
+        choice && !exact && photo && photo.level.zoom > choice.zoom && z > choice.zoom * 0.86 ? photo.level : choice;
+      if (!level) {
+        fail();
+        return;
+      }
+      if (wake && !photo) {
+        stop();
+        set(real);
+        return;
+      }
+      if (photo?.level.key === level.key && key !== level.key) {
+        stop();
+        key = level.key;
+      }
+      if (key === level.key) {
+        if (photo?.level.key === key) set((v) => (v.wake === wake ? v : { wake, photo }));
+        return;
+      }
+      stop();
+      key = level.key;
+      const job = (loading = new AbortController());
+      void decode(level, job.signal)
+        .then((url) => {
+          if (job.signal.aborted) {
+            unload(url);
+            return;
+          }
+          if (photo) unload(photo.url);
+          photo = { level, url, row };
+          set({ wake: intent.current || neighbor, photo });
+        })
+        .catch(() => {
+          if (!job.signal.aborted) fail();
+        });
+    };
+    const release = observe(root);
+    updates.add(sync);
+    const expired = () => {
+      if (!index || (key && !row.levels.some((l) => l.key === key)) || (photo && !row.levels.includes(photo.level)))
+        fail();
+    };
+    revisions.add(expired);
+
+    schedule();
+    return () => {
+      updates.delete(sync);
+      revisions.delete(expired);
+      release();
+
+      retire();
+    };
+  }, [ref, row]);
+  return row
+    ? { wake: active || view.wake, height: row.height, photo: view.photo?.row === row ? view.photo : undefined }
+    : undefined;
+}
+export function PhotoLayer({ photo }: { photo: Photo }) {
+  const { level: l, url } = photo;
+  const factor = l.zoom * devicePixelRatio;
+  return (
+    <img
+      data-colab-photo={l.bucket}
+      data-colab-asset={l.key}
+      src={url}
+      aria-hidden
+      alt=""
+      draggable={false}
+      style={{
+        pointerEvents: 'none',
+        position: 'absolute',
+        maxWidth: 'none',
+        left: -l.dx / factor,
+        top: -l.dy / factor,
+        width: l.cols / factor,
+        height: l.rows / factor,
+      }}
+    />
+  );
+}

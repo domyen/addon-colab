@@ -100,6 +100,7 @@ export interface FrameCommentsProps {
    */
   live?: boolean;
   parked?: boolean;
+  still?: boolean;
   /** This frame's threads (open and resolved). */
   threads: readonly Thread[] | undefined;
   mode: boolean;
@@ -462,6 +463,7 @@ export const FrameComments = memo(function FrameComments({
   status,
   live = false,
   parked = false,
+  still = false,
   threads,
   mode,
   inspection,
@@ -488,7 +490,7 @@ export const FrameComments = memo(function FrameComments({
   // Every pin, measured after each render (the story or the frame may have moved).
   useLayoutEffect(() => {
     // Keep focused pin state while hidden, without resolving or reporting targets.
-    if (!layer || parked) return;
+    if (!layer || parked || still) return;
     const size = { width: layer.clientWidth, height: layer.clientHeight };
     const placed: { id: string; placement: Placement }[] = [];
     if (ready) {
@@ -596,7 +598,16 @@ export const FrameComments = memo(function FrameComments({
   // Local guidance asks the pin owner to confirm the exact recorded anchor.
   // No selector or note body goes across the server transport.
   useEffect(() => {
-    if (!layer || !iframe || !ready || parked || live || !document.querySelector('meta[name="colab-guidance"]')) return;
+    if (
+      !layer ||
+      !iframe ||
+      !ready ||
+      parked ||
+      still ||
+      live ||
+      !document.querySelector('meta[name="colab-guidance"]')
+    )
+      return;
     const life = new AbortController();
     const options = { signal: life.signal };
     layer.addEventListener(
@@ -649,7 +660,7 @@ export const FrameComments = memo(function FrameComments({
       options,
     );
     return () => life.abort();
-  }, [layer, iframe, ready, parked, live, threads, itemId, storyId, storyName, actions]);
+  }, [layer, iframe, ready, parked, still, live, threads, itemId, storyId, storyName, actions]);
 
   // The freezer consumes clicks at document capture. Listen on this frame's
   // window, leaving ordinary hit testing and every Live interaction alone.
@@ -661,7 +672,7 @@ export const FrameComments = memo(function FrameComments({
     const life = new AbortController();
     const options = { capture: true, signal: life.signal };
     if (inspection === 'select') {
-      if (!ready || !iframe || !win) return;
+      if (!ready || !iframe || still || !win) return;
       let start: Point | undefined;
       const busy = () =>
         canvas.matches('[data-selecting],[data-panning],[data-space],[data-interacting],[data-drop-active]');
@@ -731,7 +742,7 @@ export const FrameComments = memo(function FrameComments({
         window.parent.addEventListener('keydown', exit, options);
     }
     return () => life.abort();
-  }, [inspection, ready, iframe, parked, itemId, actions, live, layer]);
+  }, [inspection, ready, iframe, parked, still, itemId, actions, live, layer]);
 
   // Leaving comment mode, or the frame going away, drops the highlight.
   useEffect(() => {

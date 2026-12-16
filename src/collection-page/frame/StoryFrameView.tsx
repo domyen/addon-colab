@@ -66,6 +66,7 @@ interface StoryFrameViewProps {
   /** Shown in the header before the Live/Pause button. */
   headerActions?: ReactNode;
   /** Drawn over the body, above the story and its status messages. */
+  overview?: boolean;
   overlay?: ReactNode;
   /** The iframe, while there is one. */
   children?: ReactNode;
@@ -286,6 +287,7 @@ export function StoryFrameView({
   noteMode = 'full',
   fit,
   headerActions,
+  overview,
   overlay,
   children,
 }: StoryFrameViewProps) {
@@ -420,7 +422,7 @@ export function StoryFrameView({
         >
           {children}
         </Stage>
-        <StatusOverlay status={status} storyId={storyId} onRemove={onRemove} onRetry={onRetry} />
+        {!overview && <StatusOverlay status={status} storyId={storyId} onRemove={onRemove} onRetry={onRetry} />}
         {overlay}
       </Body>
     </Root>

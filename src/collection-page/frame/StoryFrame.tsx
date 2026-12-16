@@ -24,6 +24,7 @@ import { measureNaturalStoryHeight, storyFrameUrl, storyManagerUrl } from './fra
 import { type LoadHandle, type LoadQueue, storyFrameQueue } from './load-queue';
 import { rememberPlaybackScroll } from './playback-scroll';
 import { openPausedFrame } from './paused-frame';
+import { PhotoLayer, usePhoto } from './atlas';
 import { TourSlot } from '../keep-alive';
 import { useNearViewport } from './use-near-viewport';
 import { listenToStory } from '../canvas/frame-input';
@@ -41,6 +42,8 @@ export function storyBodyHeight(height: number | undefined, measured: number | u
 
 interface StoryFrameProps {
   itemId?: string;
+  requireReal?: boolean;
+  parkOverview?: boolean;
   storyId: string;
   /** Width of the story in CSS pixels. */
   width: number;
@@ -115,6 +118,7 @@ interface StoryFrameOverlayProps {
   /** The story's iframe while one is mounted (it unmounts when the frame is far away). */
   iframe: HTMLIFrameElement | null;
   status: FrameStatus;
+  still?: boolean;
 }
 
 interface IndexEntry {
@@ -141,6 +145,8 @@ const SCROLL_STYLE_ID = 'colab-story-frame-scroll';
 
 export function StoryFrame({
   itemId,
+  requireReal = false,
+  parkOverview = false,
   storyId,
   width,
   height,
@@ -255,7 +261,17 @@ export function StoryFrame({
     return () => root.removeEventListener('colab-tour-hold', retain);
   }, [readyForTour, key]);
   const keep = readyForTour && retainedTour?.key === key && !retainedTour.signal.aborted;
-  const near = slot ? !live && slot.itemId === itemId && slot.storyId === storyId : classic || touring || keep;
+  const photo = usePhoto(
+    rootRef,
+    src,
+    width,
+    height ?? measured,
+    !!selected || requireReal || !!inspecting || touring,
+    !slot && !hold && !fit && !live && !boot,
+  );
+  const near = slot
+    ? !live && slot.itemId === itemId && slot.storyId === storyId
+    : (classic && (!parkOverview || readyForTour || live) && (!photo || photo.wake)) || touring || keep;
   const failed = load.key === key && (load.status.kind === 'error' || load.status.kind === 'missing');
   const status: FrameStatus = !near
     ? { kind: 'idle' }
@@ -461,8 +477,9 @@ export function StoryFrame({
   const retry = useCallback(() => setBoot((value) => value + 1), []);
 
   const titles = storyFrameTitles(storyId, story);
-  const bodyHeight = storyBodyHeight(height, measured ?? estimatedHeight);
+  const bodyHeight = storyBodyHeight(height, measured ?? photo?.height ?? estimatedHeight);
   const ready = status.kind === 'ready';
+  const overview = !ready && !failed ? photo?.photo : undefined;
   useLayoutEffect(() => {
     if (!near || failed || scroll.current?.storyId !== storyId) scroll.current = null;
     if (ready && scroll.current && iframeElement?.contentDocument && iframeElement.src === src) {
@@ -502,8 +519,10 @@ export function StoryFrame({
         noteMode={noteMode}
         fit={fit}
         headerActions={headerActions}
-        overlay={overlay?.({ iframe: ready ? iframeElement : null, status })}
+        overview={!!overview}
+        overlay={overlay?.({ iframe: ready ? iframeElement : null, status, still: !!overview })}
       >
+        {overview && <PhotoLayer photo={overview} />}
         {mounted && (
           <iframe
             key={key}

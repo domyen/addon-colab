@@ -129,6 +129,17 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
   const resume = current?.container.hasAttribute(PARKED_ATTRIBUTE);
   pages.delete(key);
   for (const other of pages.values()) {
+    // Keep at most one fully settled, image-backed overview. No active
+    // playback, pending stories or unbounded hidden document set.
+    if (
+      document.querySelector('meta[name="colab-fit"]') &&
+      other.container.querySelector('[data-colab-photo]') &&
+      !other.container.querySelector(
+        '[data-story-frame-live],[data-inspecting],[data-story-frame-status="queued"],[data-story-frame-status="loading"]',
+      ) &&
+      other.container.querySelectorAll('iframe').length <= 5
+    )
+      limit = 2;
     hide(other);
     if (other.slot && !other.slot.signal.aborted) {
       limit = 2;
