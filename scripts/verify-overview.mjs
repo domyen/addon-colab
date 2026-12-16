@@ -43,10 +43,15 @@ try {
     cpSync(name, file(name), { recursive: true });
   symlinkSync(resolve('node_modules'), file('node_modules'), 'junction');
   mkdirSync(file('.storybook/collections'));
+  // A short natural body makes a one-frame 160px placeholder easy to catch.
+  appendFileSync(
+    file('src/stories/button.css'),
+    '\nbody.sb-show-main {padding:0!important} #storybook-root .storybook-button {display:block;height:40px;box-sizing:border-box}\n',
+  );
   const frame = {
     storyId: 'example-button--primary',
     width: 400,
-    height: 200,
+    height: 40,
     viewport: '400-100pct',
     revision: 'v1',
     dependencies: ['src/stories/button.css', 'src/stories/Button.tsx', 'src/stories/Button.stories.ts'],
@@ -68,9 +73,7 @@ try {
   writeFileSync(main, "import {publicOverviews} from '../examples/overview.mjs'\n" + source.replace(local, options));
   const now = new Date().toISOString();
   for (const id of ['one', 'two']) {
-    const items = [
-      { id: 'sample-' + id, storyId: frame.storyId, viewport: { width: 400 }, height: 200, position: { x: 0, y: 0 } },
-    ];
+    const items = [{ id: 'sample-' + id, storyId: frame.storyId, viewport: { width: 400 }, position: { x: 0, y: 0 } }];
     writeFileSync(
       file('.storybook/collections/' + id + '.json'),
       JSON.stringify({
@@ -141,18 +144,77 @@ try {
   const visit = async (id) => {
     await page.goto(origin + '/?path=/story/colab-collection-' + id + '--collection');
     await photo.waitFor({ timeout: 20000 });
-    assert.deepEqual(await photo.evaluate((i) => [i.naturalWidth, i.naturalHeight]), [100, 50]);
+    assert.deepEqual(await photo.evaluate((i) => [i.naturalWidth, i.naturalHeight]), [100, 10]);
     return photo.getAttribute('data-colab-asset');
   };
   const key = await visit('one');
   assert.ok(key);
   assert.equal(await visit('two'), key);
-  const rect = await photo.boundingBox();
-  await page.mouse.click(rect.x + 12, rect.y + 8);
+  const switchTo = (id) =>
+    root.evaluate(
+      (el, storyId) => el.ownerDocument.defaultView.__STORYBOOK_ADDONS_CHANNEL__.emit('selectStory', { storyId }),
+      'colab-collection-' + id + '--collection',
+    );
+
+  const decoded = await photo.getAttribute('src');
+  await root.evaluate((el) => {
+    const w = el.ownerDocument.defaultView;
+    w.geometry = new Set();
+    function sample() {
+      if (!w.geometry) return;
+      const active = w.document.querySelector('[data-colab-kept]:not([inert]) [data-status]');
+      if (active && active.offsetWidth) {
+        const b = active.getBoundingClientRect();
+        const image = active.querySelector('img[data-colab-photo]');
+        const ready = !!active.querySelector('iframe[data-story-frame-open]');
+        w.geometry.add(
+          JSON.stringify([
+            active.clientWidth,
+            active.clientHeight,
+            b.x,
+            b.y,
+            ready || !!(image?.complete && image.naturalWidth),
+          ]),
+        );
+      }
+      w.requestAnimationFrame(sample);
+    }
+    sample();
+  });
+  for (const id of ['one', 'two']) {
+    await switchTo(id);
+    const warm = page
+      .frameLocator('#storybook-preview-iframe')
+      .locator('[data-colab-kept="' + id + '"]:not([inert]) img[data-colab-photo]');
+    await warm.waitFor({ timeout: 6000 });
+    assert.equal(await warm.getAttribute('src'), decoded);
+    assert.equal(await root.locator('iframe').count(), 0);
+  }
+  await root.locator('[data-status]').click({ timeout: 4000 });
   const iframe = root.locator('iframe[data-story-frame-open]');
   await iframe.waitFor({ state: 'visible', timeout: 8000 });
   assert.ok(await iframe.evaluate((f) => !!f.contentDocument.querySelector('#storybook-root button')));
   assert.equal(await photo.count(), 0);
+  await delay(200);
+  const samples = await root.evaluate((el) => {
+    const w = el.ownerDocument.defaultView;
+    const rows = w.geometry;
+    w.geometry = null;
+    return [...rows].map((row) => JSON.parse(row));
+  });
+  console.log('Warm return and iframe geometry', samples);
+  assert.equal(samples.length, 1);
+  assert.deepEqual(samples[0].slice(0, 2), [400, 40]);
+  assert.equal(samples[0][4], true);
+  await iframe.evaluate((f) => (f.contentDocument.querySelector('#storybook-root button').style.height = '72px'));
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('#storybook-preview-iframe')
+        .contentDocument.querySelector('[data-colab-kept]:not([inert]) [data-status]')?.clientHeight === 72,
+    null,
+    { timeout: 4000 },
+  );
   assert.equal(await visit('one'), key);
   appendFileSync(file('src/stories/button.css'), '\n/* test revision */\n');
   await photo.waitFor({ state: 'detached', timeout: 8000 });
@@ -160,17 +222,34 @@ try {
   assert.notEqual(await visit('two'), key);
   console.log('Shared overview, physical dimensions, real button handoff and CSS invalidation passed.');
 
-  const switchTo = (id) =>
-    root.evaluate(
-      (el, storyId) => el.ownerDocument.defaultView.__STORYBOOK_ADDONS_CHANNEL__.emit('selectStory', { storyId }),
-      'colab-collection-' + id + '--collection',
-    );
-  const box = await photo.boundingBox();
-  await page.mouse.click(box.x + 15, box.y + 10);
-  await iframe.waitFor({ state: 'visible' });
+  // Hold the very first Live document, without loading a frozen iframe first.
+  let release;
+  const delayed = new Promise((done) => {
+    release = done;
+  });
+  const isLive = (u) =>
+    u.origin === origin &&
+    u.pathname === '/iframe.html' &&
+    u.searchParams.get('id') === frame.storyId &&
+    !u.searchParams.has('freeze');
+  await page.route(isLive, async (route) => {
+    await delayed;
+    await route.continue();
+  });
+  const cover = await photo.getAttribute('src');
+  await root.locator('[data-status]').hover();
   await root.locator('[data-story-frame-live-toggle]').click({ timeout: 5000 });
+  try {
+    await root.locator('[data-story-frame-live] iframe').waitFor({ state: 'attached', timeout: 5000 });
+    assert.equal(await photo.getAttribute('src', { timeout: 1000 }), cover);
+    assert.equal(await photo.evaluate((i) => i.closest('[data-status]').clientHeight), 40);
+  } finally {
+    release();
+  }
   const live = root.locator('[data-story-frame-live][data-story-frame-status=ready] iframe[data-story-frame-iframe]');
   await live.waitFor({ timeout: 8000 });
+  assert.equal(await photo.count(), 0);
+  assert.equal(await live.evaluate((f) => f.clientHeight), 40);
   await page.keyboard.press('Escape');
   const handle = await live.elementHandle();
   await handle.evaluate((f) => {

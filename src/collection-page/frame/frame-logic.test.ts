@@ -28,7 +28,7 @@ describe('createLoadQueue', () => {
     const queue = createLoadQueue({ concurrency: 1, ...timers });
     const started: number[] = [];
     const first = queue.enqueue(() => started.push(1));
-    queue.enqueue(() => started.push(2));
+    const last = queue.enqueue(() => started.push(2));
     const next = queue.enqueue(() => started.push(3));
     next.prioritize?.();
     expect(started).toEqual([1]);
@@ -39,6 +39,8 @@ describe('createLoadQueue', () => {
     expect(started).toEqual([1, 3]);
     next.release();
     expect(started).toEqual([1, 3, 2]);
+    last.release();
+    expect(queue.stats()).toEqual({ active: 0, queued: 0 });
   });
   it('starts nothing while held, then catches up', () => {
     const timers = fakeTimers();
@@ -239,19 +241,4 @@ describe('readPreviewStatus', () => {
     });
     expect(readPreviewStatus(doc(['sb-show-errordisplay']))).toMatchObject({ message: 'The story failed to render' });
   });
-});
-it('lets a prepared neighbor take the next shared slot without preempting current work', () => {
-  const loaded: string[] = [];
-  const queue = createLoadQueue({ concurrency: 1 });
-  const current = queue.enqueue(() => loaded.push('current'));
-  const normal = queue.enqueue(() => loaded.push('normal'));
-  const neighbor = queue.enqueue(() => loaded.push('next'));
-  neighbor.prioritize!();
-  expect(loaded).toEqual(['current']);
-  current.release();
-  expect(loaded).toEqual(['current', 'next']);
-  neighbor.release();
-  normal.release();
-  expect(loaded).toEqual(['current', 'next', 'normal']);
-  expect(queue.stats()).toEqual({ active: 0, queued: 0 });
 });
