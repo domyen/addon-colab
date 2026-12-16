@@ -670,6 +670,37 @@ export const FrameComments = memo(function FrameComments({
     return () => life.abort();
   }, [layer, iframe, ready, parked, still, live, threads, itemId, storyId, storyName, actions]);
 
+  const beginRenderedDraft = useCallback(
+    (point: Point, exact = false) => {
+      const act = actions.current;
+      if (!act || !iframe || !layer) return false;
+      const hit = hitStory(iframe, layer, point, { exact });
+      if (!hit) return false;
+      if (!hit.element) {
+        const offset = hit.storyPoint ? storyOffset(hit.storyPoint, hit.measure.scroll) : undefined;
+        return act.startDraft({ type: 'story', itemId, storyId, ...offset }, storyName);
+      }
+      const facts = storyFacts(storyId);
+      const target = describeElement(
+        hit.element,
+        hit.root,
+        facts ?? { storyId, title: storyId, importPath: 'unknown' },
+      );
+      const anchor = { type: 'element' as const, itemId, target };
+      const started = act.startDraft(
+        anchor,
+        `${describeTarget({ html: target.html, ...labelFacts(hit.element) })} in ${storyName}`,
+      );
+      if (started && !facts) {
+        void loadStoryFacts(storyId).then((loaded) => {
+          if (loaded) actions.current?.updateDraftAnchor(anchor, { ...anchor, target: { ...target, ...loaded } });
+        });
+      }
+      return started;
+    },
+    [actions, iframe, layer, itemId, storyId, storyName],
+  );
+
   // The freezer consumes clicks at document capture. Listen on this frame's
   // window, leaving ordinary hit testing and every Live interaction alone.
   useEffect(() => {
@@ -719,7 +750,21 @@ export const FrameComments = memo(function FrameComments({
               ))
           )
             return;
-          actions.current?.pressPreview?.(itemId, event.shiftKey, event.detail === 2 && !event.shiftKey);
+          const inspect = event.detail === 2 && !event.shiftKey;
+          if (!live && inspect) {
+            // This exact paused document already contains the target. Keep its
+            // pixels and focus the draft without a second navigation to Live.
+            const { iframeRect, scale } = measureFrame(iframe, layer);
+            beginRenderedDraft({
+              x: iframeRect.left + event.clientX * scale,
+              y: iframeRect.top + event.clientY * scale,
+            });
+            event.preventDefault();
+            event.stopPropagation();
+            actions.current?.pressPreview?.(itemId, false, true, true);
+            return;
+          }
+          actions.current?.pressPreview?.(itemId, event.shiftKey, inspect);
         },
         options,
       );
@@ -750,7 +795,7 @@ export const FrameComments = memo(function FrameComments({
         window.parent.addEventListener('keydown', exit, options);
     }
     return () => life.abort();
-  }, [inspection, ready, iframe, parked, still, itemId, actions, live, layer]);
+  }, [inspection, ready, iframe, parked, still, itemId, actions, live, layer, beginRenderedDraft]);
 
   // An image is only enough to choose a position. Start writing there immediately;
   // only the exact, real story document can turn that draft into an element anchor.
@@ -905,7 +950,7 @@ export const FrameComments = memo(function FrameComments({
     // A click from the keyboard (Enter/Space on the surface, detail 0) is handled on key down.
     if (!mode || event.button !== 0 || event.detail === 0 || !onSurface(event)) return;
     // The second event of a double click never dismisses the draft that the first opened.
-    if (event.detail === 2 && draft?.imagePoint) return;
+    if (event.detail === 2 && draft) return;
     if (still) {
       event.preventDefault();
       event.stopPropagation();
@@ -924,24 +969,7 @@ export const FrameComments = memo(function FrameComments({
       act.cancelDraft();
       return;
     }
-    const found = describeHit({ x: event.clientX, y: event.clientY }, event.altKey);
-    if (!found) return;
-    const { hit } = found;
-    if (!hit.element) {
-      const offset = hit.storyPoint ? storyOffset(hit.storyPoint, hit.measure.scroll) : undefined;
-      act.startDraft({ type: 'story', itemId, storyId, ...offset }, storyName);
-      return;
-    }
-    // Describe the element now: the story may change while anything else loads.
-    const facts = storyFacts(storyId);
-    const target = describeElement(hit.element, hit.root, facts ?? { storyId, title: storyId, importPath: 'unknown' });
-    const anchor = { type: 'element' as const, itemId, target };
-    act.startDraft(anchor, `${describeTarget({ html: target.html, ...labelFacts(hit.element) })} in ${storyName}`);
-    if (!facts) {
-      void loadStoryFacts(storyId).then((loaded) => {
-        if (loaded) actions.current?.updateDraftAnchor(anchor, { ...anchor, target: { ...target, ...loaded } });
-      });
-    }
+    beginRenderedDraft({ x: event.clientX, y: event.clientY }, event.altKey);
   };
 
   // The wheel over the comment surface scrolls what is under the pointer in the story: the nearest
