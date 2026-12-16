@@ -471,6 +471,15 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
             box.x <= centre.x && centre.x < box.x + box.width && box.y <= centre.y && centre.y < box.y + box.height,
         );
         if (!anchor) return;
+        // In a progressive grid the point at the centre can be a reserved,
+        // invisible tile. Following it moves stories the reader can already
+        // see when an earlier row shrinks. Anchor only to painted content.
+        const root = rootRef.current;
+        if (
+          root?.closest('[data-colab-progressive]') &&
+          root.querySelector(`[data-colab-item="${CSS.escape(anchor.id)}"] [data-colab-paint="pending"]`)
+        )
+          return;
         const next = after.get(anchor.id);
         if (next && (next.x !== anchor.x || next.y !== anchor.y))
           setView(panBy(view, (anchor.x - next.x) * view.zoom, (anchor.y - next.y) * view.zoom));

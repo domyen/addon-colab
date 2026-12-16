@@ -202,11 +202,92 @@ const Main = styled.div({
   display: 'flex',
 });
 
+// This component observes only changes in membership and actual readiness.
+// It never reads geometry during pan, or rerenders the stories as counts change.
+const Progress = styled.div(({ theme }) => ({
+  position: 'absolute',
+  left: '50%',
+  bottom: 16,
+  transform: 'translateX(-50%)',
+  padding: '6px 12px',
+  borderRadius: 16,
+  pointerEvents: 'none',
+  zIndex: 3,
+  fontFamily: theme.typography.fonts.base,
+  fontSize: theme.typography.size.s1,
+  fontVariantNumeric: 'tabular-nums',
+  background: theme.background.content,
+  border: `1px solid ${theme.appBorderColor}`,
+  color: theme.color.defaultText,
+  '&:empty': { display: 'none' },
+}));
+
+function CanvasProgress() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [text, setText] = useState('');
+  useLayoutEffect(() => {
+    const page = ref.current?.parentElement;
+    if (!page) return;
+    let timer: number | undefined;
+    let showing = false;
+    const update = () => {
+      const frames = page.querySelectorAll('[data-colab-in-view]');
+      const total = frames.length;
+      const pending = Array.from(frames).filter((f) => f.getAttribute('data-colab-paint') === 'pending').length;
+      if (!pending) {
+        window.clearTimeout(timer);
+        timer = undefined;
+        showing = false;
+        setText('');
+      } else if (showing) {
+        setText(`${total - pending} of ${total}`);
+      } else if (timer === undefined) {
+        timer = window.setTimeout(() => {
+          showing = true;
+          update();
+        }, 150);
+      }
+    };
+    const watch = new MutationObserver(update);
+    watch.observe(page, {
+      attributes: true,
+      attributeFilter: ['data-colab-in-view', 'data-colab-paint'],
+      subtree: true,
+    });
+    const surface = page.querySelector('[data-view="canvas"]');
+    if (surface) watch.observe(surface, { childList: true });
+    update();
+    return () => {
+      watch.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, []);
+  return (
+    <Progress ref={ref} data-colab-progress="" role="status" aria-live="polite">
+      {text && (
+        <>
+          Loading previews<span aria-hidden> · {text}</span>
+        </>
+      )}
+    </Progress>
+  );
+}
+
 /** A story, placed at its position; the title bar moves it (its buttons and switch keep working). */
 const Item = styled.div(({ theme }) => ({
   position: 'absolute',
   width: 'max-content',
   cursor: 'default',
+  // Keep every measured box in the layout and keyboard order. A pending
+  // passive tile has no pixels to interact with. Reveal its controls on Tab.
+  '[data-colab-progressive] &:has([data-colab-paint="pending"]):not(:focus-within, [data-selected], [data-moving], [data-inspecting], [data-colab-has-draft], :has([data-colab-pin], [data-colab-draft-pin]))':
+    {
+      opacity: 0,
+      pointerEvents: 'none',
+      '& *': { pointerEvents: 'none' },
+      // The shared status replaces dozens of repeated live announcements.
+      '& [data-tone="quiet"]': { display: 'none' },
+    },
   '&:focus-within, &[data-selected]': { zIndex: 1 },
   '&[data-moving]': { zIndex: 2, cursor: 'grabbing' },
   '&[data-moving] [data-story-frame] > header, &[data-moving] [data-story-frame-title]': { cursor: 'grabbing' },
@@ -1722,8 +1803,10 @@ function LoadedPage({
     );
   };
 
+  const progressive = items.length > 5 && !!document.querySelector('meta[name="colab-fit"]');
   return (
     <Page
+      data-colab-progressive={progressive ? '' : undefined}
       ref={pageRef}
       data-colab-collection={collection.id}
       data-colab-collection-arrangement={arrangementOf(shown.view)}
@@ -1789,6 +1872,7 @@ function LoadedPage({
           {domOrder.map(renderItem)}
           <SnapGuides guides={drag ? drag.guides : resizeGuides} />
         </CanvasSurface>
+        {progressive && <CanvasProgress />}
         {commentMode && (
           <ThreadSidebar
             threads={threadState.threads}

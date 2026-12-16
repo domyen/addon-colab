@@ -21,6 +21,7 @@ interface Host {
   page?: React.ReactElement;
   slot?: Slot;
   protected?: boolean;
+  retained?: ReadonlySet<string>;
   release?: () => void;
 }
 
@@ -95,7 +96,8 @@ function keepPaint(from: Host, target: string) {
       container.style.visibility = 'hidden';
       shield.remove();
       task.reveal?.();
-      task.dispose?.();
+      if (task.dispose) task.dispose();
+      else if (from.retained && container.hasAttribute(PARKED_ATTRIBUTE)) render(from);
     },
   };
   const feedback = setTimeout(() => {
@@ -141,6 +143,7 @@ export const TourSlot = React.createContext<Slot | undefined>(undefined);
 // Only the current canvas and one ordinary return slot may hold
 // frozen frames. An open Live document belongs to the user.
 export const LiveOnly = React.createContext(false);
+export const ReturnFrames = React.createContext<ReadonlySet<string> | undefined>(undefined);
 function protect(host: Host) {
   // Closing a composer keeps its draft, even if the pin is temporarily
   // unmounted. Protect the owning React state across further evictions.
@@ -152,7 +155,9 @@ function protect(host: Host) {
 function render(host: Host) {
   host.root.render(
     <LiveOnly.Provider value={!!host.protected}>
-      <TourSlot.Provider value={host.slot}>{host.page}</TourSlot.Provider>
+      <ReturnFrames.Provider value={host.retained}>
+        <TourSlot.Provider value={host.slot}>{host.page}</TourSlot.Provider>
+      </ReturnFrames.Provider>
     </LiveOnly.Provider>,
   );
 }
@@ -242,12 +247,35 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
   for (const other of pages.values()) {
     // A draft already protects its own root. It can use the ordinary
     // previous-page allowance for ready siblings until the next switch.
+    // Large grids use the same previous-root and five-document allowance
+    // as small pages. Keep the visible leading items, not the entire grid.
+    if (
+      other === previous &&
+      !other.slot &&
+      !other.retained &&
+      other.container.querySelector('[data-colab-progressive]')
+    ) {
+      const ready = other.container.querySelectorAll<HTMLElement>(
+        '[data-story-frame-status="ready"]:not([data-story-frame-live]) iframe[data-story-frame-iframe]',
+      );
+      if (ready.length > 5) {
+        const ids = [...ready]
+          .filter((f) => f.closest('[data-colab-in-view]'))
+          .map((f) => f.closest<HTMLElement>('[data-colab-item]')?.dataset.colabItem)
+          .filter((id): id is string => !!id);
+        other.retained = new Set(ids.slice(0, 5));
+        // Trimming while the outgoing page is our visual cover would
+        // erase most of the grid just before the new page appears.
+        if (cover?.from !== other) render(other);
+      }
+    }
     const smallReturn =
       other === previous &&
       !!document.querySelector('meta[name="colab-fit"]') &&
       !!other.container.querySelector('[data-colab-photo], [data-story-frame-status="ready"]') &&
-      other.container.querySelectorAll('[data-story-frame-status="ready"] iframe').length <= 5;
-    if (protect(other) && !smallReturn) {
+      (!!other.retained || other.container.querySelectorAll('[data-story-frame-status="ready"] iframe').length <= 5);
+    const protectedPage = protect(other);
+    if (protectedPage && !smallReturn) {
       hide(other);
       if (!other.protected) {
         other.protected = true;
@@ -258,7 +286,7 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
     }
     // Keep at most one small return canvas. A late sibling can yield its
     // load slot without evicting every ready frame on the same canvas.
-    if (smallReturn && !protect(other)) limit = 2;
+    if (smallReturn && !protectedPage) limit = 2;
     hide(other);
     if (other.slot && !other.slot.signal.aborted) {
       limit = 2;
@@ -296,6 +324,7 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
     else dispose();
   }
   current.protected = false;
+  current.retained = undefined;
   const { container } = current;
   container.removeAttribute(PARKED_ATTRIBUTE);
   const activate = () => {
@@ -315,6 +344,16 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
         '[data-colab-collection-state]:not([data-colab-collection-state="loading"])',
       );
       if (!shell) return;
+      // A single button among dozens of pending items isn't a usable
+      // destination. Briefly keep the outgoing view for the first group.
+      // A focused target, error, or warm image can be shown immediately.
+      if (
+        shell.querySelector('[data-colab-progressive]') &&
+        shell.querySelectorAll('[data-colab-in-view]').length > 5 &&
+        !shell.querySelector('[data-colab-photo], [data-selected], [data-colab-paint="error"]') &&
+        shell.querySelectorAll('[data-colab-in-view][data-colab-paint="ready"]').length < 3
+      )
+        return;
       if (
         !shell.querySelector('[data-colab-item]') ||
         shell.querySelector(
@@ -339,7 +378,14 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['data-colab-collection-state', 'data-story-frame-status', 'data-colab-photo'],
+      attributeFilter: [
+        'data-colab-collection-state',
+        'data-story-frame-status',
+        'data-colab-photo',
+        'data-colab-in-view',
+        'data-colab-paint',
+        'data-selected',
+      ],
     });
     revealWhenPaintable();
   } else if (!handoff) activate();

@@ -25,7 +25,7 @@ import { type LoadHandle, type LoadQueue, storyFrameQueue } from './load-queue';
 import { rememberPlaybackScroll } from './playback-scroll';
 import { openPausedFrame } from './paused-frame';
 import { overviewFrame, PhotoLayer, usePhoto } from './atlas';
-import { TourSlot, LiveOnly } from '../keep-alive';
+import { TourSlot, LiveOnly, ReturnFrames } from '../keep-alive';
 import { useNearViewport } from './use-near-viewport';
 import { listenToStory } from '../canvas/frame-input';
 import { forwardZoomWheel } from './zoom-wheel';
@@ -180,7 +180,9 @@ export function StoryFrame({
   const [iframeElement, setIframeElement] = useState<HTMLIFrameElement | null>(null);
   const handleRef = useRef<LoadHandle | null>(null);
   const slot = React.useContext(TourSlot);
-  const liveOnly = React.useContext(LiveOnly);
+  const retained = React.useContext(ReturnFrames);
+  const protectedOnly = React.useContext(LiveOnly);
+  const liveOnly = protectedOnly || !!(!slot && retained && itemId && !retained.has(itemId));
   const { near: classic, visible } = useNearViewport(rootRef, !!slot);
   const [load, setLoad] = useState<{ key: string; status: FrameStatus }>({ key: '', status: { kind: 'idle' } });
   const [measurement, setMeasurement] = useState<{ size: string; height: number }>();
@@ -280,11 +282,12 @@ export function StoryFrame({
     width,
     height ?? measured,
     live || !!selected || requireReal || !!inspecting || touring,
-    !liveOnly && !slot && !hold && !fit && !boot && !(live && load.key === key && load.status.kind === 'ready'),
+    !protectedOnly && !slot && !hold && !fit && !boot && !(live && load.key === key && load.status.kind === 'ready'),
   );
   const covered = useRef(false);
   covered.current = !!photo?.photo || !!refresh.previous;
-  const focused = selected || inspecting || activeComment || live || (touring && !prefetch);
+  const [keyboardFocus, setKeyboardFocus] = useState(false);
+  const focused = keyboardFocus || selected || inspecting || activeComment || live || (touring && !prefetch);
   const started = load.key === key && load.status.kind !== 'idle' && load.status.kind !== 'queued';
   // Use hysteresis for already mounted documents, never for issuing new work.
   // A Live document or an active draft must survive a pan outside the canvas.
@@ -550,7 +553,15 @@ export function StoryFrame({
     };
   }, [iframeElement, inspecting]);
   return (
-    <div ref={rootRef}>
+    <div
+      ref={rootRef}
+      data-colab-in-view={visible ? '' : undefined}
+      data-colab-paint={ready || overview || retiring ? 'ready' : failed ? 'error' : 'pending'}
+      onFocusCapture={() => setKeyboardFocus(true)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setKeyboardFocus(false);
+      }}
+    >
       <StoryFrameView
         storyId={storyId}
         title={titles.short}
