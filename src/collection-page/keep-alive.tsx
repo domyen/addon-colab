@@ -27,6 +27,7 @@ function hosts() {
 }
 
 function hide({ container }: Host) {
+  if (!container.hasAttribute(PARKED_ATTRIBUTE)) container.dispatchEvent(new Event('colab-before-park'));
   container.setAttribute(PARKED_ATTRIBUTE, '');
   container.setAttribute('inert', '');
   container.setAttribute('aria-hidden', 'true');
