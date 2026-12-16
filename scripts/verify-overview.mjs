@@ -72,7 +72,7 @@ try {
   assert(source.includes(local));
   writeFileSync(main, "import {publicOverviews} from '../examples/overview.mjs'\n" + source.replace(local, options));
   const now = new Date().toISOString();
-  for (const id of ['one', 'two']) {
+  for (const id of ['one', 'two', 'three']) {
     const items = [{ id: 'sample-' + id, storyId: frame.storyId, viewport: { width: 400 }, position: { x: 0, y: 0 } }];
     writeFileSync(
       file('.storybook/collections/' + id + '.json'),
@@ -134,7 +134,7 @@ try {
     await delay(350);
   }
   await page.addInitScript(() => {
-    for (const id of ['one', 'two'])
+    for (const id of ['one', 'two', 'three'])
       sessionStorage.setItem('addon-colab/canvas-viewport/' + id, JSON.stringify({ zoom: 0.25, x: 70, y: 60 }));
   });
   const root = page
@@ -181,7 +181,7 @@ try {
     }
     sample();
   });
-  for (const id of ['one', 'two']) {
+  for (const id of ['one', 'three', 'two']) {
     await switchTo(id);
     const warm = page
       .frameLocator('#storybook-preview-iframe')
@@ -237,12 +237,16 @@ try {
     await route.continue();
   });
   const cover = await photo.getAttribute('src');
-  await root.locator('[data-status]').hover();
-  await root.locator('[data-story-frame-live-toggle]').click({ timeout: 5000 });
+  const body = root.locator('[data-status]');
+  await body.dblclick({ timeout: 5000 });
+  const surface = root.locator('[data-colab-comment-surface]');
+  await surface.waitFor({ timeout: 3000 });
   try {
     await root.locator('[data-story-frame-live] iframe').waitFor({ state: 'attached', timeout: 5000 });
     assert.equal(await photo.getAttribute('src', { timeout: 1000 }), cover);
     assert.equal(await photo.evaluate((i) => i.closest('[data-status]').clientHeight), 40);
+    await surface.click({ timeout: 3000 });
+    assert.equal(await root.locator('[data-colab-draft-pin]').count(), 0);
   } finally {
     release();
   }
@@ -250,6 +254,13 @@ try {
   await live.waitFor({ timeout: 8000 });
   assert.equal(await photo.count(), 0);
   assert.equal(await live.evaluate((f) => f.clientHeight), 40);
+  const pin = root.locator('[data-colab-draft-pin]');
+  await pin.waitFor({ timeout: 4000 });
+  assert.equal(await pin.count(), 1);
+  const x = await pin.evaluate((el) => el.offsetLeft);
+  assert.ok(Math.abs(x - 200) < 5, 'pin must land on the original image point');
+  await page.keyboard.press('Escape');
+  await pin.waitFor({ state: 'detached', timeout: 3000 });
   await page.keyboard.press('Escape');
   const handle = await live.elementHandle();
   await handle.evaluate((f) => {
