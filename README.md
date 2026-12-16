@@ -714,6 +714,8 @@ From [Trusted publishing for npm packages](https://docs.npmjs.com/trusted-publis
 
 ### Release checklist
 
+Before tagging any candidate, run the full [CoLab canvas release checklist](docs/qa/canvas-regression-checklist.md) and attach its evidence record. Add a durable reproduction for every regression before closing it.
+
 0.1.0 is on npm (published by hand, so both `latest` and `next` point at it). For 0.2.0 and every release after it:
 
 1. **Check the `npm` environment on GitHub**: repository **Settings → Environments → `npm`**, with yourself as a **required reviewer** and the deployment tag rule `v*`. Recommended: a tag ruleset (**Settings → Rules → Rulesets**) for `v*` that only you can bypass.

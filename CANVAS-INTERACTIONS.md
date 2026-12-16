@@ -1,5 +1,7 @@
 # Canvas interaction contract
 
+The [CoLab canvas release checklist](docs/qa/canvas-regression-checklist.md) turns these states into required journeys, evidence and regression cases for each candidate.
+
 A sidebar click should acknowledge the destination immediately. Route selection, a usable canvas, sharp images and a fully rendered story may arrive at different times. Track these as parallel states. Event names here describe interactions and carry no public API commitment.
 
 This contract covers CoLab collections in one preview document. **Ready** is specific to a layer. A reviewer can pan before a story is interactive and post a point before an element exists. The rules below describe the intended behavior. The audit at the end distinguishes code paths from sampled results.
@@ -64,6 +66,8 @@ A signed row means a provider-approved render in the current local manifest. [Ma
 On hot module replacement (HMR), [the provider](src/server/overview.ts) rotates affected image and strip keys and drops affected measurement-only rows. Unknown dependencies invalidate all variants. Inputs outside the watch graph need a new revision and restart. Reject old completions. Only a known style change may retain an already presented photo as inert **Previous · Updating…** until replacement. Revalidate dimensions independently of image keys. A changed layout can invalidate a point even with the same story ID.
 
 ### Pan or zoom
+
+**Display continuity is independent of scheduling.** Throttling a new request, crossing an overscan boundary or releasing a cache lease does not authorize a previously painted item to become empty or softer on return. At unchanged identity, CSS bounds, zoom and DPR, compare the first re-entering and settled pixels with the last verified quality for that slice. Test a fast sweep (CL-05) and a warmed sidebar return (CL-06) separately, including real-only frames. See the [controlled comparison](docs/qa/canvas-regression-checklist.md#isolate-a-continuity-failure).
 
 For canonical CSS size W × H, zoom z, device pixel ratio d and physical phase offsets dx and dy, require `ceil(W × z × d + dx)` columns and `ceil(H × z × d + dy)` rows. A signed bucket may pad the right edge. At 2×, 200 projected CSS pixels require 400 physical pixels at zero phase. The 768 px frame at 26% spans 199.68 CSS px and needs 400 columns, or 401 with dx = 0.8. Use actual decoded dimensions and projection scale. Stretching a 200-column image or padding a coarse level cannot create detail.
 
