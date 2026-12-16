@@ -228,6 +228,24 @@ export function usePhoto(
       retire();
       set(real);
     };
+    // Never drop a still-valid projection just because a higher level is
+    // missing. It remains inert until the new pixels or the story commit.
+    const reuse = () => {
+      if (photo) return false;
+      for (const candidate of row.levels) {
+        const url = decoded.acquire(candidate.key);
+        if (!url) continue;
+        photo = { level: candidate, url, row };
+        return true;
+      }
+      return false;
+    };
+    const wakeWithCover = () => {
+      stop();
+      if (photo && unchanged() && row.levels.includes(photo.level))
+        set((v) => (v.wake && v.photo === photo ? v : { wake: true, photo }));
+      else fail();
+    };
     const sync = (hitsOnly = false) => {
       if (!unchanged() || !row.levels.length) {
         fail();
@@ -249,7 +267,7 @@ export function usePhoto(
           item?.nextElementSibling?.hasAttribute('data-selected')
         );
       const wake = intent.current || neighbor;
-      if (!inView) {
+      if (!inView && !intent.current) {
         retire();
         set(wake ? real : dormant);
         return;
@@ -261,15 +279,14 @@ export function usePhoto(
       const level =
         choice && !exact && photo && photo.level.zoom > choice.zoom && z > choice.zoom * 0.86 ? photo.level : choice;
       if (!level) {
-        if (hitsOnly) return;
-        fail();
+        // A return at a closer zoom can still use a previously decoded
+        // smaller projection as a temporary inert cover. Never fetch it.
+        reuse();
+        if (hitsOnly && !photo) return;
+        wakeWithCover();
         return;
       }
-      if (wake && !photo) {
-        stop();
-        set(real);
-        return;
-      }
+
       if (photo?.level.key === level.key && key !== level.key) {
         stop();
         key = level.key;
@@ -289,6 +306,14 @@ export function usePhoto(
         set({ wake, photo });
         return;
       }
+      // Prefer a ready tier of this exact signature over an empty box
+      // during a cold decode of a different size on another canvas.
+      if (reuse()) set({ wake, photo });
+      if (wake && !photo) {
+        stop();
+        set(real);
+        return;
+      }
       if (hitsOnly) {
         key = undefined;
         return;
@@ -302,17 +327,19 @@ export function usePhoto(
           }, 180)
         : undefined;
       void decode(level, job.signal)
-        .then((url) => {
-          if (job.signal.aborted) {
+        .then(() => {
+          // The camera may have moved while the browser was decoding.
+          // Re-evaluate the desired level before replacing the visible URL.
+          if (job.signal.aborted || !row.levels.includes(level) || !unchanged()) {
             decoded.release(level.key);
             return;
           }
-          if (photo) decoded.release(photo.level.key);
-          photo = { level, url, row };
-          set({ wake: intent.current || neighbor, photo });
+          decoded.release(level.key);
+          key = undefined;
+          sync(true);
         })
         .catch(() => {
-          if (!job.signal.aborted) fail();
+          if (!job.signal.aborted) wakeWithCover();
         })
         .finally(() => window.clearTimeout(fallback));
     };
@@ -335,7 +362,11 @@ export function usePhoto(
     };
   }, [ref, row]);
   return row
-    ? { wake: active || view.wake, height: row.height, photo: view.photo?.row === row ? view.photo : undefined }
+    ? {
+        wake: active || view.wake,
+        height: row.height,
+        photo: unchanged() && view.photo?.row === row && row.levels.includes(view.photo.level) ? view.photo : undefined,
+      }
     : undefined;
 }
 export function PhotoLayer({ photo }: { photo: Photo }) {

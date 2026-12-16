@@ -24,7 +24,7 @@ import { measureNaturalStoryHeight, storyFrameUrl, storyManagerUrl } from './fra
 import { type LoadHandle, type LoadQueue, storyFrameQueue } from './load-queue';
 import { rememberPlaybackScroll } from './playback-scroll';
 import { openPausedFrame } from './paused-frame';
-import { PhotoLayer, usePhoto } from './atlas';
+import { overviewFrame, PhotoLayer, usePhoto } from './atlas';
 import { TourSlot, LiveOnly } from '../keep-alive';
 import { useNearViewport } from './use-near-viewport';
 import { listenToStory } from '../canvas/frame-input';
@@ -120,6 +120,7 @@ interface StoryFrameOverlayProps {
   iframe: HTMLIFrameElement | null;
   status: FrameStatus;
   still?: boolean;
+  renderKey?: string;
 }
 
 interface IndexEntry {
@@ -266,16 +267,19 @@ export function StoryFrame({
     return () => root.removeEventListener('colab-tour-hold', retain);
   }, [readyForTour, key]);
   const keep = readyForTour && retainedTour?.key === key && !retainedTour.signal.aborted;
+  const frozenSrc = live ? storyFrameUrl(storyId, { base: document.baseURI, viewport, globals }) : src;
   const photo = usePhoto(
     rootRef,
     // Keep an existing frozen layer strictly as a noninteractive cover
     // through the first Live render. Never capture a Live document.
-    live ? storyFrameUrl(storyId, { base: document.baseURI, viewport, globals }) : src,
+    frozenSrc,
     width,
     height ?? measured,
     live || !!selected || requireReal || !!inspecting || touring,
     !liveOnly && !slot && !hold && !fit && !boot && !(live && load.key === key && load.status.kind === 'ready'),
   );
+  const covered = useRef(false);
+  covered.current = !!photo?.photo;
   const focused = selected || inspecting || activeComment || live || (touring && !prefetch);
   const started = load.key === key && load.status.kind !== 'idle' && load.status.kind !== 'queued';
   // Use hysteresis for already mounted documents, never for issuing new work.
@@ -407,6 +411,7 @@ export function StoryFrame({
             !current() ||
             readPreviewStatus(previewDoc).kind !== 'ready' ||
             !root?.hasChildNodes() ||
+            (covered.current && previewDoc.fonts.status !== 'loaded') ||
             root.getAttribute('aria-busy') === 'true'
           )
             return null;
@@ -437,6 +442,7 @@ export function StoryFrame({
       const life = new AbortController();
       previewDoc.defaultView?.addEventListener('pagehide', leaving, { signal: life.signal });
       previewDoc.fonts.addEventListener('loadingdone', measurement.sample);
+      previewDoc.fonts.addEventListener('loadingerror', measurement.sample, { signal: life.signal });
       let resize: number | undefined;
       disposeMeasurement = () => {
         if (resize !== undefined) cancelAnimationFrame(resize);
@@ -493,6 +499,7 @@ export function StoryFrame({
   const bodyHeight = storyBodyHeight(height, measured ?? photo?.height ?? estimatedHeight ?? measurement?.height);
   const ready = status.kind === 'ready';
   const overview = !ready && !failed ? photo?.photo : undefined;
+  const renderKey = overlay && overviewFrame(frozenSrc, width)?.levels[0]?.key;
   useLayoutEffect(() => {
     if (!near || failed || scroll.current?.storyId !== storyId) scroll.current = null;
     if (ready && scroll.current && iframeElement?.contentDocument && iframeElement.src === src) {
@@ -533,7 +540,7 @@ export function StoryFrame({
         fit={fit}
         headerActions={headerActions}
         overview={!!overview}
-        overlay={overlay?.({ iframe: ready ? iframeElement : null, status, still: !!overview })}
+        overlay={overlay?.({ iframe: ready ? iframeElement : null, status, still: !!overview, renderKey })}
       >
         {overview && <PhotoLayer photo={overview} />}
         {mounted && (

@@ -452,6 +452,7 @@ const CollectionItem = memo(function CollectionItem({
 }: CollectionItemProps) {
   const titles = storyFrameTitles(item.storyId);
   const title = titles.full;
+  const [pendingPoint, setPendingPoint] = useState(false);
   const openCount = threads?.filter((thread) => thread.status === 'open').length ?? 0;
   const ref = useRef<HTMLDivElement>(null);
   // The width the width handle is showing while it is dragged or stepped.
@@ -510,6 +511,7 @@ const CollectionItem = memo(function CollectionItem({
           !event.metaKey &&
           !event.ctrlKey &&
           !event.altKey &&
+          !el.closest('[data-colab-comment-surface]') &&
           el.closest('[data-status]')?.querySelector('[data-colab-photo]') &&
           !el.closest('[data-colab-canvas]')?.matches('[data-panning],[data-space],[data-interacting]')
         ) {
@@ -552,8 +554,8 @@ const CollectionItem = memo(function CollectionItem({
         globals={globals}
         hold={frame.pending}
         inspecting={inspecting}
-        requireReal={commentMode || openCount > 0 || !!openThread || moving || !!draft}
-        activeComment={!!openThread || !!draft || moving}
+        requireReal={pendingPoint || openCount > 0 || !!openThread || moving || !!draft}
+        activeComment={pendingPoint || !!openThread || !!draft || moving}
         parkOverview={parked && !!document.querySelector('meta[name="colab-fit"]')}
         overlay={(frame) => (
           <FrameComments
@@ -562,6 +564,8 @@ const CollectionItem = memo(function CollectionItem({
             storyName={titles.short}
             parked={parked}
             still={frame.still}
+            renderKey={frame.renderKey}
+            onPendingPoint={setPendingPoint}
             iframe={parked ? null : frame.iframe}
             status={frame.status}
             live={live}

@@ -101,6 +101,8 @@ export interface FrameCommentsProps {
   live?: boolean;
   parked?: boolean;
   still?: boolean;
+  renderKey?: string;
+  onPendingPoint?: (pending: boolean) => void;
   /** This frame's threads (open and resolved). */
   threads: readonly Thread[] | undefined;
   mode: boolean;
@@ -464,6 +466,8 @@ export const FrameComments = memo(function FrameComments({
   live = false,
   parked = false,
   still = false,
+  renderKey,
+  onPendingPoint,
   threads,
   mode,
   inspection,
@@ -744,6 +748,71 @@ export const FrameComments = memo(function FrameComments({
     return () => life.abort();
   }, [inspection, ready, iframe, parked, still, itemId, actions, live, layer]);
 
+  // A frozen image contains no trusted DOM target. Store only the first
+  // intentional point and use the existing story-coordinate draft mechanism
+  // after a matching document is ready. Never replay a click.
+  const pending = useRef<{
+    renderKey: string;
+    itemId: string;
+    storyId: string;
+    width: number;
+    height: number;
+    u: number;
+    v: number;
+    live: boolean;
+    cancel: () => void;
+  } | null>(null);
+  const cancelPoint = useCallback(() => {
+    const point = pending.current;
+    if (!point) return;
+    pending.current = null;
+    point.cancel();
+    onPendingPoint?.(false);
+  }, [onPendingPoint]);
+  useLayoutEffect(() => () => cancelPoint(), [cancelPoint]);
+  useLayoutEffect(() => {
+    const point = pending.current;
+    if (!point) return;
+    if (
+      !layer ||
+      parked ||
+      !mode ||
+      point.live !== live ||
+      point.itemId !== itemId ||
+      point.storyId !== storyId ||
+      point.renderKey !== renderKey ||
+      point.width !== layer.clientWidth ||
+      point.height !== layer.clientHeight ||
+      actions.current?.draft ||
+      openId ||
+      (!still && !ready)
+    ) {
+      cancelPoint();
+      return;
+    }
+    if (!ready || !iframe) return;
+    cancelPoint();
+    const doc = storyDocument(iframe);
+    const win = doc?.defaultView;
+    if (
+      !doc ||
+      !win ||
+      !iframe.isConnected ||
+      iframe.src !== doc.URL ||
+      new URL(doc.URL).searchParams.get('id') !== storyId ||
+      win.innerWidth !== point.width ||
+      win.innerHeight !== point.height ||
+      win.scrollX ||
+      win.scrollY ||
+      !storyRoot(doc)?.hasChildNodes() ||
+      !doc.body.classList.contains('sb-show-main')
+    )
+      return;
+    const { scroll } = measureFrame(iframe, layer);
+    const offset = storyOffset({ x: point.u * point.width, y: point.v * point.height }, scroll);
+    actions.current?.startDraft({ type: 'story', itemId, storyId, ...offset }, storyName);
+  });
+
   // Leaving comment mode, or the frame going away, drops the highlight.
   useEffect(() => {
     if (!mode || !ready) setHover(null);
@@ -799,7 +868,60 @@ export const FrameComments = memo(function FrameComments({
 
   const onClick = (event: React.MouseEvent) => {
     // A click from the keyboard (Enter/Space on the surface, detail 0) is handled on key down.
-    if (!mode || !ready || event.button !== 0 || event.detail === 0 || !onSurface(event)) return;
+    if (!mode || event.button !== 0 || event.detail === 0 || !onSurface(event)) return;
+    if (still) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (
+        !layer ||
+        !renderKey ||
+        !onPendingPoint ||
+        pending.current ||
+        actions.current?.draft ||
+        openId ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        layer.closest('[data-space],[data-panning],[data-selecting],[data-interacting]')
+      )
+        return;
+      const rect = layer.getBoundingClientRect();
+      const u = (event.clientX - rect.left) / rect.width,
+        v = (event.clientY - rect.top) / rect.height;
+      if (!(u >= 0 && u < 1 && v >= 0 && v < 1)) return;
+      const life = new AbortController();
+      const options = { capture: true, signal: life.signal };
+      const escape = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') cancelPoint();
+      };
+      const outside = (e: PointerEvent) => {
+        if (e.button === 0 && !layer.contains(e.target as Node) && !layer.closest('[data-space],[data-panning]'))
+          cancelPoint();
+      };
+      const timeout = window.setTimeout(cancelPoint, 20000);
+      life.signal.addEventListener('abort', () => window.clearTimeout(timeout), { once: true });
+      window.addEventListener('keydown', escape, options);
+      window.addEventListener('pointerdown', outside, options);
+      layer.closest('[data-colab-kept]')?.addEventListener('colab-before-park', cancelPoint, options);
+      if (window.frameElement?.id === 'storybook-preview-iframe') {
+        window.parent.addEventListener('keydown', escape, options);
+        window.parent.addEventListener('pointerdown', outside, options);
+      }
+      pending.current = {
+        renderKey,
+        itemId,
+        storyId,
+        width: layer.clientWidth,
+        height: layer.clientHeight,
+        u,
+        v,
+        live,
+        cancel: () => life.abort(),
+      };
+      onPendingPoint(true);
+      return;
+    }
+    if (!ready) return;
     event.preventDefault();
     if (inspection && event.shiftKey) {
       actions.current?.pressPreview?.(itemId, true, false);
@@ -910,7 +1032,7 @@ export const FrameComments = memo(function FrameComments({
     <Layer
       ref={setLayer}
       data-colab-comment-layer={itemId}
-      data-mode={mode && ready ? '' : undefined}
+      data-mode={mode && (ready || still) ? '' : undefined}
       data-pass-through={live && !mode ? '' : undefined}
       onPointerMove={onPointerMove}
       onPointerLeave={() => {
@@ -919,7 +1041,7 @@ export const FrameComments = memo(function FrameComments({
       }}
       onClick={onClick}
     >
-      {mode && ready && (
+      {mode && (ready || still) && (
         <CommentSurface
           type="button"
           aria-label={`Comment on ${storyName}`}
