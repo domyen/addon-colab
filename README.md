@@ -673,10 +673,14 @@ pnpm build            # build the addon with tsup (the example Storybook loads d
 pnpm storybook        # the example stories with the addon, on port 6006
 pnpm test             # unit tests (Vitest)
 pnpm lint && pnpm typecheck
+pnpm exec playwright-core install --only-shell chromium  # once per locked browser revision
+pnpm check:canvas     # same 19-frame regression suite as CI
 pnpm check:browser    # browser checks in the installed Chrome (see below)
 ```
 
 The repository ships two example collections in `.storybook/collections/` (`component-review.json` and `testing.json`); they appear under **Collections** in the sidebar when you run `pnpm storybook`.
+
+`pnpm check:canvas` runs the [canvas regression suite](docs/qa/canvas-suite.md) on generated fixtures. It checks the 375 → 700 → 375 width reversal, Live during a stalled preview, 19 retained documents at 94% and sharpness on 52.3% returns. The report map lists replay steps, known limits and the separate release review.
 
 `pnpm check:browser` runs `scripts/check-story-frame.mjs` and every `scripts/check-collection-*.mjs` in the installed Google Chrome through `playwright-core` (set `CHROME` to its executable if it is not in `/Applications`). It starts its own Storybook on port 6190 (set `PORT` to change it) from `scripts/check-storybook`, which loads the addon from `src/` with the example stories and the check-only stories in `scripts/fixtures`, and keeps collections in a temporary `.sb-checks/` folder (set `CHECK_WORK_DIR` to use another one) that is deleted afterwards, so it never touches `.storybook/collections`. Pass words to run some of the checks only: `pnpm check:browser threads viewports`. Some checks edit or delete a story file in `scripts/fixtures` and put it back; the command restores any fixture that is missing (from git) before and after the run, also when it had to kill a check that hung.
 

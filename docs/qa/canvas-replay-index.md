@@ -1,5 +1,7 @@
 # CoLab canvas replay index
 
+Run `pnpm check:canvas` locally and in CI. The [suite map](canvas-suite.md) lists the executable checks, evidence files and remaining reviewer judgments for each report.
+
 Use this with the [release checklist](canvas-regression-checklist.md). Each row names the closest automated check and the evidence the reviewer still has to collect. Keep **one result per case and matrix cell**, including failures, skips and missing evidence. The historical observations below expire on any change of build, fixture, profile or inputs.
 
 ## Reproduce the checks

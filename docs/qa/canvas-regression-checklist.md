@@ -1,5 +1,7 @@
 # CoLab canvas release checklist
 
+Run `pnpm check:canvas` locally and in CI. The [suite map](canvas-suite.md) lists the executable checks, evidence files and remaining reviewer judgments for each report. Keep separate receipts for the interrupted 375 → 700 → 375 resize under SIZE-01, Live during a stalled sibling load under RET-05, the 94% return pressure under PAN-04 and the 52.3% cache pressure under PIX-01.
+
 A reviewer needs to find a story, scan a row at speed, inspect a detail, leave a comment and return to the same work. Judge each transition from the reviewer’s seat.
 
 - **Orientation.** I know where I’m going as soon as I select a destination. I can distinguish the last view from the one opening.
