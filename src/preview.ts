@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { addons } from 'storybook/preview-api';
 import type { ProjectAnnotations, Renderer } from 'storybook/internal/types';
 
@@ -25,6 +26,26 @@ const install = (channel: unknown) => {
 };
 if (addons.hasChannel()) install(addons.getChannel());
 else void addons.ready().then(install);
+
+// Vite waits for beforeUpdate listeners. Storybook otherwise reloads every
+// frozen document at once on afterUpdate, outside the collection's boot queue.
+// Only an owned, same-origin frozen iframe can hand its update to its parent.
+// Live, standalone, unmounted and non-Vite previews keep the native path.
+if (
+  import.meta.hot &&
+  typeof window !== 'undefined' &&
+  document.querySelector('meta[name="colab-fit"]') &&
+  new URLSearchParams(location.search).get('freeze') === 'finished'
+) {
+  import.meta.hot.on('vite:beforeUpdate', () => {
+    const frame = window.frameElement;
+    if (!frame?.matches('iframe[data-story-frame-iframe]')) return;
+    if (frame.dispatchEvent(new Event('colab-frozen-update', { cancelable: true }))) return;
+    // The parent is replacing this document with a fresh one. Do not let
+    // this retiring realm issue an independent location.reload() meanwhile.
+    return new Promise<void>((resolve) => window.addEventListener('pagehide', () => resolve(), { once: true }));
+  });
+}
 
 const preview: ProjectAnnotations<Renderer> = {
   // Collection entries render the collection page; other stories are untouched.

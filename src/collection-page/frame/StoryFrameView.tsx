@@ -204,6 +204,14 @@ const Overlay = styled.div(({ theme }) => ({
   '&[data-tone="quiet"]': {
     alignItems: 'center',
     justifyContent: 'center',
+    // A full page can be thousands of pixels tall. A centered message is
+    // invisible at the top of the canvas during a cold or invalidated load.
+    '[data-colab-canvas] &': {
+      justifyContent: 'flex-start',
+      paddingBlock: 4,
+      overflow: 'hidden',
+      '& span': { transform: 'scale(clamp(1, var(--colab-unzoom, 1), 1.5))', transformOrigin: 'top center' },
+    },
     color: theme.textMutedColor,
     background: theme.background.app,
   },
@@ -232,7 +240,7 @@ function StatusOverlay({
     case 'loading':
       return (
         <Overlay data-tone="quiet" aria-live="polite">
-          Loading story…
+          <span>Loading story…</span>
         </Overlay>
       );
     case 'missing':

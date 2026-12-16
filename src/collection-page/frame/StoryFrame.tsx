@@ -221,7 +221,11 @@ export function StoryFrame({
 
   const src = storyFrameUrl(storyId, { live, base: document.baseURI, viewport, globals });
 
-  const key = src + '#' + boot;
+  const [refresh, setRefresh] = useState<{
+    serial: number;
+    previous?: { key: string; src: string; size: string; height: number };
+  }>({ serial: 0 });
+  const key = src + '#' + boot + ':' + refresh.serial;
   // Only a requested paused tour destination may boot ahead of the camera.
   // The manager aborts this lease on cancellation, departure or timeout.
   const [prefetch, setPrefetch] = useState(false);
@@ -279,7 +283,7 @@ export function StoryFrame({
     !liveOnly && !slot && !hold && !fit && !boot && !(live && load.key === key && load.status.kind === 'ready'),
   );
   const covered = useRef(false);
-  covered.current = !!photo?.photo;
+  covered.current = !!photo?.photo || !!refresh.previous;
   const focused = selected || inspecting || activeComment || live || (touring && !prefetch);
   const started = load.key === key && load.status.kind !== 'idle' && load.status.kind !== 'queued';
   // Use hysteresis for already mounted documents, never for issuing new work.
@@ -503,7 +507,33 @@ export function StoryFrame({
   const titles = storyFrameTitles(storyId, story);
   const bodyHeight = storyBodyHeight(height, measured ?? photo?.height ?? estimatedHeight ?? measurement?.height);
   const ready = status.kind === 'ready';
-  const overview = !ready && !failed ? photo?.photo : undefined;
+  // Vite hot updates on an already frozen document use the normal queue.
+  // Retain its keyed node as a labelled, inert outgoing layer until the
+  // replacement has rendered. Never copy pixels, or retain it across a
+  // story, viewport, layout or playback change.
+  useLayoutEffect(() => {
+    if (!mounted || live || !iframeElement || !iframeElement.closest('[data-colab-canvas]')) return;
+    const update = (event: Event) => {
+      if (!iframeElement.hasAttribute('data-story-frame-iframe')) return;
+      event.preventDefault();
+      setRefresh((current) => ({
+        serial: current.serial + 1,
+        previous: ready ? { key, src, size, height: bodyHeight } : current.previous,
+      }));
+    };
+    iframeElement.addEventListener('colab-frozen-update', update);
+    return () => iframeElement.removeEventListener('colab-frozen-update', update);
+  }, [mounted, live, iframeElement, ready, key, src, size, bodyHeight]);
+  const previous = refresh.previous;
+  const retiring =
+    near && !failed && !ready && previous?.src === src && previous.size === size && previous.height === bodyHeight
+      ? previous
+      : undefined;
+  useLayoutEffect(() => {
+    if (previous && !retiring)
+      setRefresh((current) => (current.previous === previous ? { serial: current.serial } : current));
+  }, [previous, retiring]);
+  const overview = !ready && !failed && !retiring ? photo?.photo : undefined;
   const renderKey = overlay && overviewFrame(frozenSrc, width)?.levels[0]?.key;
   useLayoutEffect(() => {
     if (!near || failed || scroll.current?.storyId !== storyId) scroll.current = null;
@@ -544,10 +574,47 @@ export function StoryFrame({
         noteMode={noteMode}
         fit={fit}
         headerActions={headerActions}
-        overview={!!overview}
+        overview={!!overview || !!retiring}
         overlay={overlay?.({ iframe: ready ? iframeElement : null, status, still: !!overview, renderKey })}
       >
         {overview && <PhotoLayer photo={overview} />}
+        {retiring && (
+          <iframe
+            key={retiring.key}
+            src={retiring.src}
+            aria-hidden
+            tabIndex={-1}
+            data-colab-retiring=""
+            title={titles.full}
+            style={{ position: 'absolute', inset: 0, visibility: 'visible', pointerEvents: 'none' }}
+            ref={(el) => {
+              if (el) {
+                el.inert = true;
+                el.removeAttribute('data-story-frame-open');
+              }
+            }}
+          />
+        )}
+        {retiring && (
+          <span
+            role="status"
+            style={{
+              position: 'absolute',
+              top: 8,
+              left: 8,
+              zIndex: 1,
+              transform: 'scale(clamp(1, var(--colab-unzoom, 1), 1.5))',
+              transformOrigin: 'top left',
+              background: '#27272a',
+              color: '#fff',
+              padding: '4px 8px',
+              borderRadius: 4,
+              pointerEvents: 'none',
+            }}
+          >
+            Updating…
+          </span>
+        )}
         {mounted && (
           <iframe
             key={key}

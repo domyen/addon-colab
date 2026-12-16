@@ -539,6 +539,8 @@ For trusted preflight measurements without an image, supply the same render inpu
 
 One queue starts a single new story document at a time. Current interactions and tour stops take precedence over lookahead and passive visible frames. A frame already starting keeps its slot until it settles, is canceled or times out.
 
+With the local overview enabled, collection switches keep the outgoing page inert until the destination has content, an error, or the 1.4 second handoff limit expires. In Vite development, frozen canvas frames use the same queue for hot updates when Vite awaits its before-update listeners. A previous frozen document can remain visible with an Updating label while its replacement loads. Invalidated images are removed immediately. Live stories, standalone stories and full page reloads follow Storybook’s normal lifecycle.
+
 The configured frame width and height must be the original CSS dimensions of the stable rendered story. A 400 × 40 story rendered as a 100 × 10 image still occupies 400 × 40 canvas units. A fixed viewport height takes precedence. Zoom, capture padding, subpixel offsets and playback scroll never determine the layout height. If the measured size changes, update the provider's dimensions and revision before serving the new render.
 
 To check the packaged addon from this repository, run `pnpm build`, set `CHROME` to an installed Chromium executable and run `node scripts/verify-overview.mjs`. The check creates three disposable collections and edits only its own copy of the example stylesheet.
