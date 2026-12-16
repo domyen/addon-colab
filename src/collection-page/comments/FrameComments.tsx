@@ -141,7 +141,8 @@ const pulse = keyframes({
 const Layer = styled.div({
   position: 'absolute',
   inset: 0,
-  zIndex: 1,
+  // Keep the layer out of its own stacking context. Only the marker
+  // should outrank an edge resize handle, never the full comment surface.
   pointerEvents: 'none',
   '&[data-mode]': { pointerEvents: 'auto', cursor: 'crosshair' },
   '&[data-pass-through] [data-colab-pin]': { pointerEvents: 'none' },
@@ -199,6 +200,7 @@ const HighlightLabel = styled.span(({ theme }) => ({
 }));
 
 const PinButton = styled.button(({ theme }) => ({
+  zIndex: 4,
   position: 'absolute',
   boxSizing: 'border-box',
   width: PIN_SIZE,
@@ -220,7 +222,7 @@ const PinButton = styled.button(({ theme }) => ({
   '&[data-author="agent"]': { background: theme.color.purple },
   '&[data-state="detached"]': { borderStyle: 'dashed', borderColor: theme.color.warning },
   '&[data-state="hidden"]': { opacity: 0.55 },
-  '&[data-open]': { outline: `2px solid ${theme.color.secondary}`, outlineOffset: 2, zIndex: 1 },
+  '&[data-open]': { outline: `2px solid ${theme.color.secondary}`, outlineOffset: 2, zIndex: 5 },
   '&[data-colab-tour-active]': {
     outline: '4px solid #087bea',
     outlineOffset: '4px',

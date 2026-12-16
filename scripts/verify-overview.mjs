@@ -220,7 +220,11 @@ try {
   // visits so retaining only the previous root cannot hide a lost draft.
   await root.focus();
   await page.keyboard.press('c');
-  await root.locator('[data-colab-comment-surface]').click({ timeout: 4000 });
+  // At 25%, place a seven-pixel marker against the corner grip.
+  const edgeSurface = root.locator('[data-colab-comment-surface]');
+  const edge = await edgeSurface.boundingBox();
+  assert.ok(edge);
+  await edgeSurface.click({ position: { x: edge.width - 14, y: 3 }, timeout: 4000 });
   const composer = page.frameLocator('#storybook-preview-iframe').locator('[data-colab-draft] textarea');
   await composer.fill('Local draft', { timeout: 8000 });
   await page.keyboard.press('Escape');
@@ -231,7 +235,20 @@ try {
       .locator('[data-colab-kept="' + id + '"]:not([inert]) [data-colab-canvas]')
       .waitFor({ timeout: 5000 });
   }
-  await root.locator('[data-colab-draft-pin]').click({ timeout: 6000 });
+  const draft = root.locator('[data-colab-draft-pin]');
+  await draft.waitFor({ state: 'visible', timeout: 6000 });
+  const marker = await draft.boundingBox();
+  assert.ok(marker);
+  // Use a real pointer at the overlapping edge. A locator retry could
+  // scroll or change the hit point, hiding a resize stealing the click.
+  assert.ok(
+    await draft.evaluate((pin) => {
+      const b = pin.getBoundingClientRect();
+      const targets = pin.ownerDocument.elementsFromPoint(b.right - 1, b.y + b.height / 2);
+      return pin.contains(targets[0]) && targets.some((el) => el.hasAttribute('data-colab-corner-handle'));
+    }),
+  );
+  await page.mouse.click(marker.x + marker.width - 1, marker.y + marker.height / 2);
   assert.equal(await composer.inputValue({ timeout: 3000 }), 'Local draft');
   assert.equal(await visit('one'), key);
   appendFileSync(file('src/stories/button.css'), '\n/* test revision */\n');
