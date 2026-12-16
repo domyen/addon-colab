@@ -14,7 +14,7 @@
  *
  * Plain props only: it knows nothing about the collection file.
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { storyTitle, storyTitleFromId } from './story-title';
 import { StoryFrameView } from './StoryFrameView';
@@ -155,16 +155,17 @@ export function StoryFrame({
   queue = storyFrameQueue,
 }: StoryFrameProps) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  // The same element as state, so the overlay re-renders when an iframe comes or goes.
   const [iframeElement, setIframeElement] = useState<HTMLIFrameElement | null>(null);
-  const setIframe = useCallback((element: HTMLIFrameElement | null) => {
-    iframeRef.current = element;
-    setIframeElement(element);
-  }, []);
   const handleRef = useRef<LoadHandle | null>(null);
   const near = useNearViewport(rootRef);
-  const [status, setStatus] = useState<FrameStatus>({ kind: 'idle' });
+  const [load, setLoad] = useState<{ key: string; status: FrameStatus }>({ key: '', status: { kind: 'idle' } });
+  const [lastReady, setLastReady] = useState<{
+    key: string;
+    storyId: string;
+    src: string;
+    width: number;
+    height: number;
+  }>();
   const [measured, setMeasured] = useState<number | undefined>(undefined);
   /** Bumped to reload the iframe (Retry). */
   const [boot, setBoot] = useState(0);
@@ -182,39 +183,58 @@ export function StoryFrame({
 
   const src = storyFrameUrl(storyId, { live, base: document.baseURI, viewport, globals });
 
-  // Near the viewport: wait for a load slot, then mount the iframe. Far away: unmount it. A new src
-  // (Live switched) or Retry loads again from scratch, and so waits for a slot like any other load.
+  const key = src + '#' + boot;
+  const status: FrameStatus = !near
+    ? { kind: 'idle' }
+    : load.key === key && (!hold || load.status.kind === 'ready')
+      ? load.status
+      : { kind: hold ? 'idle' : 'queued' };
+  const mounted = hasIframe(status);
+  // Never carry a previous story across an item change, or keep offscreen frames alive.
+  const retained = near && lastReady?.storyId === storyId && lastReady.key !== key ? lastReady : undefined;
+
   useEffect(() => {
-    if (!near || hold) {
-      setStatus({ kind: 'idle' });
+    if (!near) {
+      setLastReady(undefined);
       return;
     }
-    setStatus({ kind: 'queued' });
-    const handle = queue.enqueue(() => setStatus({ kind: 'loading' }));
+    if (hold) return;
+    setLoad({ key, status: { kind: 'queued' } });
+    const handle = queue.enqueue(() => setLoad({ key, status: { kind: 'loading' } }));
     handleRef.current = handle;
     return () => {
       handle.release();
       handleRef.current = null;
     };
-  }, [near, hold, queue, src, boot]);
+  }, [near, hold, queue, key]);
 
-  const mounted = hasIframe(status);
-
-  // The slot is given back once the story has settled one way or another.
   useEffect(() => {
     if (status.kind === 'ready' || status.kind === 'missing' || status.kind === 'error') handleRef.current?.release();
-  }, [status.kind]);
+  }, [key, status.kind]);
+
+  useEffect(() => {
+    if (status.kind !== 'loading') return;
+    const timer = setTimeout(() => {
+      setLoad((current) =>
+        current.key === key && current.status.kind === 'loading'
+          ? { key, status: { kind: 'error', message: 'The story took too long to load', detail: '' } }
+          : current,
+      );
+    }, 20000);
+    return () => clearTimeout(timer);
+  }, [key, status.kind]);
 
   // Follow the preview's state and size while the iframe is mounted. A height being dragged changes
   // on every move; only whether there is one matters here.
   const fixedHeight = height !== undefined;
   useEffect(() => {
-    const iframe = iframeRef.current;
+    const iframe = iframeElement;
     if (!mounted || !iframe) return;
     let mutations: MutationObserver | undefined;
     let sizes: ResizeObserver | undefined;
     let unforward: (() => void) | undefined;
     let closePaused: (() => void) | undefined;
+    let settled = false;
 
     const attach = () => {
       mutations?.disconnect();
@@ -240,7 +260,7 @@ export function StoryFrame({
         doc.head.appendChild(style);
       }
       const measure = () => {
-        if (!previewDoc.body.classList.contains('sb-show-main')) return;
+        if (!settled || !previewDoc.body.classList.contains('sb-show-main')) return;
         const next = measureNaturalStoryHeight(previewDoc, iframe);
         if (next === null) return;
         setMeasured((current) => (current === next ? current : next));
@@ -248,10 +268,11 @@ export function StoryFrame({
       };
       const update = () => {
         const next = readPreviewStatus(previewDoc);
-        setStatus((current) => {
-          if (!hasIframe(current)) return current;
-          if (current.kind === next.kind && next.kind !== 'error') return current;
-          return next;
+        settled = next.kind === 'ready';
+        setLoad((current) => {
+          if (current.key !== key || !hasIframe(current.status)) return current;
+          if (current.status.kind === next.kind && next.kind !== 'error') return current;
+          return { key, status: next };
         });
         measure();
       };
@@ -280,13 +301,25 @@ export function StoryFrame({
       closePaused?.();
       iframe.removeEventListener('load', attach);
     };
-  }, [mounted, src, boot, fixedHeight, live]);
+  }, [mounted, iframeElement, key, fixedHeight, live]);
 
   const retry = useCallback(() => setBoot((value) => value + 1), []);
 
   const titles = storyFrameTitles(storyId, story);
   const settledHeight = status.kind === 'missing' || status.kind === 'error' ? undefined : measured;
   const bodyHeight = storyBodyHeight(height, settledHeight);
+  const ready = status.kind === 'ready';
+  useLayoutEffect(() => {
+    if (ready) setLastReady({ key, storyId, src, width, height: bodyHeight });
+  }, [ready, key, storyId, src, width, bodyHeight]);
+  const showRetained = !!retained && !ready;
+  useLayoutEffect(() => {
+    rootRef.current?.querySelector('[data-story-frame-retained]')?.setAttribute('inert', '');
+  }, [showRetained, retained?.key]);
+  const layers = [
+    ...(showRetained ? [{ ...retained, stale: true }] : []),
+    ...(mounted ? [{ key, src, width, height: bodyHeight, stale: false }] : []),
+  ];
 
   return (
     <div ref={rootRef}>
@@ -295,8 +328,9 @@ export function StoryFrame({
         title={titles.short}
         fullTitle={titles.full}
         href={storyManagerUrl(storyId, document.baseURI)}
-        width={width}
-        bodyHeight={bodyHeight}
+        width={showRetained ? retained.width : width}
+        bodyHeight={showRetained ? retained.height : bodyHeight}
+        retaining={showRetained}
         note={note}
         live={live}
         status={status}
@@ -312,20 +346,31 @@ export function StoryFrame({
         noteMode={noteMode}
         fit={fit}
         headerActions={headerActions}
-        overlay={overlay?.({ iframe: mounted ? iframeElement : null, status })}
+        overlay={overlay?.({ iframe: ready ? iframeElement : null, status })}
       >
-        {mounted && (
+        {layers.map((layer) => (
           <iframe
-            key={`${src}#${boot}`}
-            ref={setIframe}
-            src={src}
+            key={layer.key}
+            ref={layer.stale ? null : setIframeElement}
+            src={layer.src}
             title={titles.full}
-            data-story-frame-iframe=""
-            // Frozen frames take no input (pickers can still see into them); a live one is a normal,
-            // interactive story.
-            tabIndex={live ? undefined : -1}
+            data-story-frame-iframe={layer.stale ? undefined : ''}
+            data-story-frame-retained={layer.stale ? '' : undefined}
+            aria-hidden={layer.stale || !ready ? true : undefined}
+            tabIndex={!layer.stale && ready && live ? undefined : -1}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              width: layer.width,
+              height: layer.height,
+              ...(layer.stale
+                ? { filter: 'saturate(0.35)', pointerEvents: 'none' }
+                : ready
+                  ? {}
+                  : { visibility: 'hidden', pointerEvents: 'none' }),
+            }}
           />
-        )}
+        ))}
       </StoryFrameView>
     </div>
   );

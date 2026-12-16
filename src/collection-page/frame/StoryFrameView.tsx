@@ -21,6 +21,7 @@ import type { FrameStatus } from './frame-status';
 import { PauseIcon } from './PauseIcon';
 
 interface StoryFrameViewProps {
+  retaining?: boolean;
   storyId: string;
   /** Shown in the header, e.g. "Button / Primary". */
   title: string;
@@ -171,7 +172,6 @@ const Body = styled.div(({ theme }) => ({
   background: theme.background.preview ?? '#ffffff',
   '&[data-status="idle"], &[data-status="queued"], &[data-fitted]': { background: theme.background.app },
   '& iframe': { display: 'block', border: 0, width: '100%', height: '100%', background: 'transparent' },
-  '&[data-status="loading"] iframe': { visibility: 'hidden' },
 }));
 
 /** Holds the iframe at the story's own size, scaled to fit the body. */
@@ -219,12 +219,38 @@ const Overlay = styled.div(({ theme }) => ({
   '& code': { color: theme.textMutedColor },
 }));
 
+const RefreshNotice = styled.div(({ theme }) => ({
+  position: 'absolute',
+  top: 8,
+  right: 8,
+  maxWidth: 'calc(100% - 16px)',
+  padding: '4px 8px',
+  borderRadius: theme.appBorderRadius,
+  background: theme.background.content,
+  color: theme.color.defaultText,
+  fontSize: theme.typography.size.s1,
+}));
+
 function StatusOverlay({
   status,
   storyId,
   onRemove,
   onRetry,
-}: Pick<StoryFrameViewProps, 'status' | 'storyId' | 'onRemove' | 'onRetry'>) {
+  retaining,
+}: Pick<StoryFrameViewProps, 'status' | 'storyId' | 'onRemove' | 'onRetry' | 'retaining'>) {
+  if (retaining) {
+    const failed = status.kind === 'missing' || status.kind === 'error';
+    return (
+      <RefreshNotice role={failed ? 'alert' : 'status'} data-story-frame-refresh="">
+        {failed ? 'Refresh failed. Showing last preview.' : 'Refreshing…'}
+        {failed && onRetry && (
+          <Button variant="ghost" size="small" ariaLabel={false} onClick={onRetry}>
+            Retry
+          </Button>
+        )}
+      </RefreshNotice>
+    );
+  }
   switch (status.kind) {
     case 'queued':
     case 'loading':
@@ -284,6 +310,7 @@ export function StoryFrameView({
   noteMode = 'full',
   fit,
   headerActions,
+  retaining,
   overlay,
   children,
 }: StoryFrameViewProps) {
@@ -410,7 +437,7 @@ export function StoryFrameView({
         >
           {children}
         </Stage>
-        <StatusOverlay status={status} storyId={storyId} onRemove={onRemove} onRetry={onRetry} />
+        <StatusOverlay status={status} storyId={storyId} onRemove={onRemove} onRetry={onRetry} retaining={retaining} />
         {overlay}
       </Body>
     </Root>
