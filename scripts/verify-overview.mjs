@@ -1,0 +1,222 @@
+// Run after pnpm build with CHROME pointing at a Chromium executable.
+// Only the temporary copy is edited. Never import a developer's collections.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  appendFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright-core';
+
+const executablePath = process.env.CHROME;
+assert(executablePath, 'Set CHROME to an installed Chromium executable');
+const probe = createServer();
+probe.listen(0, '127.0.0.1');
+await once(probe, 'listening');
+const { port } = probe.address();
+const origin = 'http://127.0.0.1:' + port;
+await new Promise((done) => probe.close(done));
+const cwd = mkdtempSync(join(tmpdir(), 'colab-overview-'));
+const file = (name) => join(cwd, name);
+let browser, server;
+try {
+  for (const name of [
+    'package.json',
+    'tsconfig.json',
+    'dist',
+    'src/stories',
+    'examples/overview.mjs',
+    '.storybook/local-preset.ts',
+    '.storybook/main.ts',
+  ])
+    cpSync(name, file(name), { recursive: true });
+  symlinkSync(resolve('node_modules'), file('node_modules'), 'junction');
+  mkdirSync(file('.storybook/collections'));
+  const frame = {
+    storyId: 'example-button--primary',
+    width: 400,
+    height: 200,
+    viewport: '400-100pct',
+    revision: 'v1',
+    dependencies: ['src/stories/button.css', 'src/stories/Button.tsx', 'src/stories/Button.stories.ts'],
+    levels: [
+      { zoom: 0.25, dx: 0, dy: 0 },
+      { zoom: 0.5, dx: 0, dy: 0 },
+    ],
+  };
+  const main = file('.storybook/main.ts');
+  const local = "import.meta.resolve('./local-preset.ts')";
+  const options =
+    '{name:' +
+    local +
+    ',options:{overview:publicOverviews({agent:process.env.TEST_AGENT,executablePath:process.env.CHROME,frames:[' +
+    JSON.stringify(frame) +
+    ']})}}';
+  const source = readFileSync(main, 'utf8');
+  assert(source.includes(local));
+  writeFileSync(main, "import {publicOverviews} from '../examples/overview.mjs'\n" + source.replace(local, options));
+  const now = new Date().toISOString();
+  for (const id of ['one', 'two']) {
+    const items = [
+      { id: 'sample-' + id, storyId: frame.storyId, viewport: { width: 400 }, height: 200, position: { x: 0, y: 0 } },
+    ];
+    writeFileSync(
+      file('.storybook/collections/' + id + '.json'),
+      JSON.stringify({
+        schemaVersion: 3,
+        id,
+        name: id,
+        view: 'canvas',
+        createdAt: now,
+        updatedAt: now,
+        items,
+        threads: [],
+      }),
+    );
+  }
+  browser = await chromium.launch({
+    executablePath,
+    args: [
+      '--disable-background-networking',
+      '--proxy-server=http://127.0.0.1:1',
+      '--proxy-bypass-list=127.0.0.1',
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+    ],
+  });
+  const page = await browser.newPage({
+    viewport: { width: 1400, height: 900 },
+    deviceScaleFactor: 1,
+    serviceWorkers: 'block',
+    colorScheme: 'light',
+    reducedMotion: 'no-preference',
+  });
+  await page.route('**/*', (r) => (new URL(r.request().url()).origin === origin ? r.continue() : r.abort()));
+  const agent = await page.evaluate(() => navigator.userAgent);
+  server = spawn(
+    resolve('node_modules/.bin/storybook'),
+    ['dev', '--ci', '-p', String(port), '--host', '127.0.0.1', '--exact-port', '--disable-telemetry'],
+    {
+      cwd,
+      env: {
+        ...process.env,
+        TEST_AGENT: agent,
+        COLAB_OVERVIEW: '1',
+        COLAB_PARK_LIVE: '1',
+        COLAB_GUIDANCE: '0',
+        STORYBOOK_DISABLE_TELEMETRY: '1',
+      },
+      stdio: 'inherit',
+    },
+  );
+  for (let i = 0; i < 90; i++) {
+    assert.equal(server.exitCode, null);
+    if (
+      await fetch(origin + '/index.json').then(
+        (r) => r.ok,
+        () => false,
+      )
+    )
+      break;
+    await delay(350);
+  }
+  await page.addInitScript(() => {
+    for (const id of ['one', 'two'])
+      sessionStorage.setItem('addon-colab/canvas-viewport/' + id, JSON.stringify({ zoom: 0.25, x: 70, y: 60 }));
+  });
+  const root = page
+    .frameLocator('#storybook-preview-iframe')
+    .locator('[data-colab-kept]:not([inert]) [data-colab-canvas]');
+  const photo = root.locator('img[data-colab-photo]');
+  const visit = async (id) => {
+    await page.goto(origin + '/?path=/story/colab-collection-' + id + '--collection');
+    await photo.waitFor({ timeout: 20000 });
+    assert.deepEqual(await photo.evaluate((i) => [i.naturalWidth, i.naturalHeight]), [100, 50]);
+    return photo.getAttribute('data-colab-asset');
+  };
+  const key = await visit('one');
+  assert.ok(key);
+  assert.equal(await visit('two'), key);
+  const rect = await photo.boundingBox();
+  await page.mouse.click(rect.x + 12, rect.y + 8);
+  const iframe = root.locator('iframe[data-story-frame-open]');
+  await iframe.waitFor({ state: 'visible', timeout: 8000 });
+  assert.ok(await iframe.evaluate((f) => !!f.contentDocument.querySelector('#storybook-root button')));
+  assert.equal(await photo.count(), 0);
+  assert.equal(await visit('one'), key);
+  appendFileSync(file('src/stories/button.css'), '\n/* test revision */\n');
+  await photo.waitFor({ state: 'detached', timeout: 8000 });
+  await iframe.waitFor({ state: 'visible', timeout: 8000 });
+  assert.notEqual(await visit('two'), key);
+  console.log('Shared overview, physical dimensions, real button handoff and CSS invalidation passed.');
+
+  const switchTo = (id) =>
+    root.evaluate(
+      (el, storyId) => el.ownerDocument.defaultView.__STORYBOOK_ADDONS_CHANNEL__.emit('selectStory', { storyId }),
+      'colab-collection-' + id + '--collection',
+    );
+  const box = await photo.boundingBox();
+  await page.mouse.click(box.x + 15, box.y + 10);
+  await iframe.waitFor({ state: 'visible' });
+  await root.locator('[data-story-frame-live-toggle]').click({ timeout: 5000 });
+  const live = root.locator('[data-story-frame-live][data-story-frame-status=ready] iframe[data-story-frame-iframe]');
+  await live.waitFor({ timeout: 8000 });
+  await page.keyboard.press('Escape');
+  const handle = await live.elementHandle();
+  await handle.evaluate((f) => {
+    const w = f.contentWindow,
+      d = f.contentDocument;
+    const field = d.body.appendChild(d.createElement('input'));
+    field.value = 'draft';
+    w.sample = { field, count: 0, finished: 0, cancelled: 0 };
+    w.setInterval(() => w.sample.count++, 20);
+    w.requestAnimationFrame(function tick() {
+      w.sample.count++;
+      w.requestAnimationFrame(tick);
+    });
+  });
+  const count = () => handle.evaluate((f) => f.contentWindow.sample.count);
+  await delay(120);
+  assert.ok((await count()) > 0);
+  await switchTo('one');
+  await photo.waitFor({ timeout: 6000 });
+  const parked = await count();
+  await handle.evaluate((f) => {
+    const w = f.contentWindow;
+    w.setTimeout(() => w.sample.finished++, 60);
+    w.clearInterval(w.setTimeout(() => w.sample.cancelled++, 30));
+  });
+  await delay(320);
+  assert.equal(await count(), parked);
+  assert.equal(await handle.evaluate((f) => f.contentWindow.sample.finished), 0);
+  await switchTo('two');
+  await live.waitFor({ timeout: 6000 });
+  await delay(200);
+  assert.ok((await count()) > parked);
+  assert.deepEqual(
+    await handle.evaluate((f) => {
+      const { field, finished, cancelled } = f.contentWindow.sample;
+      return [field.isConnected, field.value, finished, cancelled];
+    }),
+    [true, 'draft', 1, 0],
+  );
+  console.log('Parked Live rAF, intervals, timer cancellation and input continuity passed.');
+} finally {
+  if (server?.pid && server.exitCode === null) {
+    const stopped = once(server, 'exit');
+    server.kill();
+    await stopped;
+  }
+  await browser?.close();
+  rmSync(cwd, { recursive: true, force: true });
+}

@@ -476,6 +476,65 @@ Only with approval to resolve the prior thread, include `"resolve":"pin-a"` in t
 
 An authorized local stdio client can substitute `tour-mcp` for `tour-session` to keep one foreground attachment open. Call `tour_turn` with the same fields and check `tour_resolution` by sequence number before ending. This process has no remote listener and does not register itself with any host.
 
+To continue into a second collection, append its ID and thread list to either invocation. Pin IDs must be unique across the route, with at most 20 in total.
+
+```sh
+COLAB_GUIDANCE=1 node node_modules/storybook-addon-colab/dist/guide.js 7178 tour-session first pin-a,pin-b second pin-c,pin-d
+```
+
+CoLab prioritizes the current story, then the next and previous stories, moving outward to at most five distinct frames. One of those frames can belong to the other collection. The manager confirms a move against the rendered target in the visible collection. Ending the tour releases the reservations. This timing excludes any delay connecting a client to the machine.
+
+## Canvas performance
+
+Pan and zoom use a single camera transform. Manual gestures save the last view after 150 ms of quiet or when leaving the canvas. Back can reuse the mounted canvas within a preview. A page reload still creates new documents.
+
+Two independent options are available in local development on `--host 127.0.0.1`. Both default to off. Static builds install neither service.
+
+### Park Live stories
+
+Use `COLAB_PARK_LIVE=1` to retain edited Live documents and drafts when changing collections. Hidden Live frames suspend function timers, animation frames, running document animations and playing file media. Returning resumes pending timers with their remaining delay. Closing Live when done frees capacity. Each retained Live document costs memory. This does not stop workers, network activity, string timers or asynchronous tasks that run outside those APIs.
+
+### Image overviews for public fixtures
+
+Use only with deterministic public stories whose complete rendering inputs you control. Keep stories with private data, user input, remote resources, sign-in, variable content or untracked dependencies on real frames. The project owns capture and must verify the output. A cold browser capture can cost more than rendering the story. For large canvases prepare the approved images in memory before review.
+
+1. Copy [the example renderer](examples/overview.mjs) into your project, with `playwright-core` available in development. The example runs a fresh local headless Chromium for a requested frozen projection. It requires an identical browser user agent, device scale, color scheme and motion preference. Use a matching renderer for headed profiles. Do not override a user agent to bypass a mismatch.
+2. Supply the provider in `.storybook/main`. Configure the full story viewport and exact globals used in the collection, plus the complete project-relative dependency list. For example, with the repository's button story and a 400 × 200 frame, use the following options.
+
+```js
+import { publicOverviews } from '../examples/overview.mjs';
+
+const overview = publicOverviews({
+  executablePath: process.env.CHROME,
+  agent: process.env.OVERVIEW_USER_AGENT,
+  dpr: 1,
+  motion: false,
+  scheme: 'light',
+  frames: [{
+    storyId: 'example-button--primary',
+    width: 400,
+    height: 200,
+    viewport: '400-100pct',
+    revision: 'v1',
+    dependencies: ['src/stories/Button.stories.ts', 'src/stories/Button.tsx', 'src/stories/button.css'],
+    levels: [{ zoom: 0.25, dx: 0, dy: 0 }, { zoom: 0.5, dx: 0, dy: 0 }],
+  }],
+});
+
+// Use this entry in addons.
+const addon = { name: 'storybook-addon-colab', options: { overview } };
+```
+
+3. Start with `COLAB_OVERVIEW=1 storybook dev --host 127.0.0.1 --port 6006`. Leave the flag unset to return to the regular iframe path.
+
+At 1× the example produces 100 × 50 and 200 × 100 PNGs. Each level uses the original CSS viewport, the configured zoom and subpixel offsets `dx` and `dy` in physical pixels in [0, 1). Optional `bucket` pads the right edge to a physical pixel width. A custom `capture({ url, width, height, level, cols, rows, key, signal })` must return a fresh browser-composited PNG of exactly `cols` × `rows`, or `undefined` on uncertainty. Honor cancellation and never reuse an image across revisions. The server derives the frozen URL and dimensions from the project configuration. Clients can only request listed keys.
+
+Shared images are keyed by rendering inputs within this dev server, independent of collection IDs. Change `revision` and restart for inputs outside Vite's watch graph. Vite file events invalidate the declared dependents, including shared styles. Unknown changes invalidate all variants. Collection JSON changes alone keep the cache. Affected frames fall back to the real story and regenerate on demand. Normal Storybook HMR can still refresh real iframes.
+
+Images are inert. Selected, inspected, Live and threaded frames use real documents. A matching overview remains until the waking story is ready, with no timed transition. Above the highest level or on errors the canvas uses real stories. New passive work waits for motion to settle. The per-server PNG cache is 8 MiB. Each preview allows 4 MiB of compressed blobs and reserves up to 48 MiB for decoded pixels. These budgets exclude browser processes, real frames and any provider-owned preparation.
+
+To check the packaged addon from this repository, run `pnpm build`, set `CHROME` to an installed Chromium executable and run `node scripts/verify-overview.mjs`. The check creates two disposable collections and edits only its own copy of the example stylesheet.
+
 ## Collection file format
 
 One JSON file per collection, named after its id: `.storybook/collections/design-review.json`. The addon writes these files itself; you can also edit them by hand, and an open collection picks up the edit.
