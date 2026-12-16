@@ -66,10 +66,10 @@ export function installCollectionHandoff(channel: ChannelLike): void {
         ? selection.storyId
         : undefined;
     const cover = state.cover;
-    const source = cover?.from.container.dataset.colabKept;
-    if (cover && source && state.nextStory && state.nextStory !== collectionStoryId(source)) {
-      cover.retarget(state.nextStory);
-    } else cover?.stop();
+    // Even a return to the source has a gap between the selection event
+    // and the decorator mounting. Keep its paint leased through that gap.
+    if (state.nextStory) cover?.retarget(state.nextStory);
+    else cover?.stop();
   });
   channel.on(STORY_MISSING, (id: unknown) => {
     if (id === state.cover?.target) state.cover?.stop();
@@ -109,7 +109,8 @@ function keepPaint(from: Host, target: string) {
       delete container.dataset.colabHandoff;
       container.style.position = '';
       container.style.zIndex = '';
-      container.style.visibility = 'hidden';
+      // A reversal already returned input ownership to this same host.
+      if (container.hasAttribute(PARKED_ATTRIBUTE)) container.style.visibility = 'hidden';
       shield.remove();
       task.reveal?.();
       if (task.dispose) task.dispose();
@@ -362,7 +363,12 @@ export function showKeptPage(key: string, page: React.ReactElement, limit = 1): 
     setCollectionParked(false, { key, notify: !!resume });
   };
   const handoff = cover?.target === collectionStoryId(key) ? cover : undefined;
-  if (handoff && !handoff.reveal) {
+  if (handoff?.from === current) {
+    // The requested canvas is still on screen. Reclaim it before
+    // releasing the shield, without another image or iframe handoff.
+    activate();
+    handoff.stop();
+  } else if (handoff && !handoff.reveal) {
     container.setAttribute('inert', '');
     container.setAttribute('aria-hidden', 'true');
     container.dataset.colabIncoming = '';

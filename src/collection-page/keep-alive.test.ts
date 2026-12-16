@@ -3,7 +3,10 @@ import React from 'react';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { PARKED_ATTRIBUTE, parkKeptPage, showKeptPage } from './keep-alive';
+import { Channel } from 'storybook/internal/channels';
+import { SET_CURRENT_STORY } from 'storybook/internal/core-events';
+
+import { installCollectionHandoff, PARKED_ATTRIBUTE, parkKeptPage, showKeptPage } from './keep-alive';
 import { isCollectionParked, onCollectionShown } from './parked';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -101,5 +104,36 @@ describe('keep-alive', () => {
     await show('new');
     expect(shown).toHaveBeenCalledTimes(1);
     off();
+  });
+
+  it('keeps the incumbent visible and inert until its own decorator reclaims it', async () => {
+    const meta = document.createElement('meta');
+    meta.name = 'colab-fit';
+    document.head.appendChild(meta);
+    vi.stubGlobal('frameElement', { id: 'storybook-preview-iframe' });
+    const channel = new Channel({});
+    const select = (id: string) =>
+      channel.emit(SET_CURRENT_STORY, { storyId: `colab-collection-${id}--collection`, viewMode: 'story' });
+    try {
+      installCollectionHandoff(channel);
+      await show('a');
+      const source = kept()!;
+      shown()!.dataset.colabCollectionState = 'ready';
+      select('b');
+      await park('a');
+      await show('b');
+      expect(source.hasAttribute('data-colab-handoff')).toBe(true);
+      select('a');
+      expect(source.style.visibility).not.toBe('hidden');
+      expect(source.hasAttribute('inert')).toBe(true);
+      await show('a');
+      expect(kept()).toBe(source);
+      expect(source.hasAttribute('inert')).toBe(false);
+      expect(source.hasAttribute('data-colab-handoff')).toBe(false);
+    } finally {
+      channel.emit(SET_CURRENT_STORY, { storyId: 'outside', viewMode: 'story' });
+      meta.remove();
+      vi.unstubAllGlobals();
+    }
   });
 });
