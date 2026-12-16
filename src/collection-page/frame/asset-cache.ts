@@ -52,7 +52,13 @@ export class DecodedImages {
   private images = new Map<string, { image: HTMLImageElement; bytes: number; users: number; overview: boolean }>();
   private used = 0;
   constructor(private readonly limit: number) {}
-  reserve(bytes: number) {
+  // Optional return covers may use spare space but must never evict a
+  // requested tier. A lookup here doesn't pin or promote the source.
+  peek(key: string) {
+    return this.images.get(key)?.image;
+  }
+  reserve(bytes: number, optional = false) {
+    if (optional && this.used + bytes > this.limit) return false;
     if (this.used + bytes > this.limit) {
       // Evict detail levels before the smallest projection of each render.
       // Keep LRU order within each class. A failed reservation must not

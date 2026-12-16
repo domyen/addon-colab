@@ -50,6 +50,7 @@ export function expire(keys: unknown) {
       if (typeof next !== 'string' || !/^[a-f0-9]{64}\.png$/.test(next)) return l;
       cache.remove(l.key);
       decoded.remove(l.key);
+      decoded.remove(coverKey(l));
       return { ...l, key: next };
     });
   }
@@ -110,13 +111,66 @@ export function useOverview() {
 export function overviewFrame(src: string, width: number) {
   if (index && unchanged()) return matchingFootprint(index.rows, location.origin, src, width);
 }
-type Photo = { row: Row; level: Level; url: string };
+type Photo = { row: Row; level: Level; url: string; cacheKey: string };
 // A project capture can be expensive. Queue before sending the request so
 // that pan or a new tour destination can still retire it. Decodes share a
 // separate, bounded local budget and never queue ahead of an interactive wake.
 const requests = new PassiveWork(1);
 const work = new PassiveWork();
 const decoded = new DecodedImages(48 * 1024 * 1024);
+// One small, immediately paintable projection per visited render. Only
+// downsample the verified PNG already in memory, never an iframe or DOM.
+// It has its source level's exact projection and revision. A compressed
+// cache hit can then decode over it without exposing a blank frame.
+const coverKey = (level: Level) => 'cover:' + level.key;
+const preparing = new WeakSet<Row>();
+function prepareCover(row: Row, level: Level, signal: AbortSignal) {
+  if (level.cols * level.rows <= 512 * 1024 || preparing.has(row) || row.levels.some((l) => decoded.peek(coverKey(l))))
+    return;
+  preparing.add(row);
+  const start = () =>
+    void work
+      .run(signal, async () => {
+        const source = decoded.peek(level.key);
+        if (!source || !unchanged() || !row.levels.includes(level)) return;
+        const scale = Math.min(144 / level.cols, 1024 / level.rows);
+        const width = Math.ceil(level.cols * scale),
+          height = Math.ceil(level.rows * scale);
+        // Reserve space for the thumbnail, its PNG and temporary drawing surface.
+        const pixels = width * height * 4;
+        const bytes = pixels * 3;
+        if (!decoded.reserve(bytes, true)) return;
+        let url = '';
+        let stored = false;
+        const canvas = document.createElement('canvas');
+        try {
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+          ctx.drawImage(source, 0, 0, width, height);
+          const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done));
+          if (!blob || blob.size > pixels || signal.aborted) return;
+          const image = new Image();
+          url = URL.createObjectURL(blob);
+          image.src = url;
+          await image.decode();
+          if (signal.aborted || !unchanged() || !row.levels.includes(level)) return;
+          const key = coverKey(level);
+          decoded.store(key, image, bytes, true);
+          decoded.release(key);
+          stored = true;
+        } finally {
+          canvas.width = canvas.height = 0;
+          if (!stored) decoded.discard(bytes, url);
+        }
+      })
+      .catch(() => {})
+      .finally(() => preparing.delete(row));
+  // Keep optional downsampling out of the layout commit and the initial paint.
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(start, { timeout: 250 });
+  else window.setTimeout(start, 32);
+}
 async function decode(level: Level, signal: AbortSignal, overview: boolean) {
   const bytes = level.cols * level.rows * 4;
   if (!decoded.reserve(bytes)) throw Error();
@@ -176,7 +230,8 @@ function observe(root: Element) {
       subtree: true,
     });
     const host = root.closest('[data-colab-kept]');
-    if (host) observer.observe(host, { attributes: true, attributeFilter: ['data-colab-parked'] });
+    if (host)
+      observer.observe(host, { attributes: true, attributeFilter: ['data-colab-parked', 'data-colab-handoff'] });
     entry = { count: 0, observer };
     observers.set(root, entry);
     root.addEventListener(CANVAS_MOVED_EVENT, moved);
@@ -234,6 +289,7 @@ export function usePhoto(
       return;
     }
     const item = el.closest('[data-colab-item]');
+    const lifetime = new AbortController();
     let photo: Photo | undefined, loading: AbortController | undefined, key: string | undefined;
     const stop = () => {
       loading?.abort();
@@ -242,7 +298,7 @@ export function usePhoto(
     };
     const retire = () => {
       stop();
-      if (photo) decoded.release(photo.level.key);
+      if (photo) decoded.release(photo.cacheKey);
       photo = undefined;
     };
     const fail = () => {
@@ -251,15 +307,23 @@ export function usePhoto(
     };
     // Never drop a still-valid projection just because a higher level is
     // missing. It remains inert until the new pixels or the story commit.
+    const compact = () => {
+      for (const level of row.levels) {
+        const cacheKey = coverKey(level);
+        const url = decoded.acquire(cacheKey);
+        if (url) return { level, cacheKey, url, row };
+      }
+    };
     const reuse = () => {
       if (photo) return false;
       for (const candidate of row.levels) {
         const url = decoded.acquire(candidate.key);
         if (!url) continue;
-        photo = { level: candidate, url, row };
+        photo = { level: candidate, url, row, cacheKey: candidate.key };
         return true;
       }
-      return false;
+      photo = compact();
+      return !!photo;
     };
     const wakeWithCover = (zoomTarget = false) => {
       stop();
@@ -276,6 +340,16 @@ export function usePhoto(
       }
       if (root.closest('[data-colab-parked]')) {
         stop();
+        // The outgoing canvas can still be painting during a route change.
+        // Once hidden, don't pin a large texture against the incoming canvas.
+        if (photo && photo.cacheKey === photo.level.key && !root.closest('[data-colab-handoff]')) {
+          const small = compact();
+          if (small) {
+            decoded.release(photo.cacheKey);
+            photo = small;
+            set({ wake: false, photo });
+          }
+        }
         return;
       }
       const b = el.getBoundingClientRect(),
@@ -300,7 +374,14 @@ export function usePhoto(
       const choice = available[available.length - 1];
       const exact = choice && Math.abs(z - choice.zoom) < 0.00025;
       const level =
-        choice && !exact && photo && photo.level.zoom > choice.zoom && z > choice.zoom * 0.86 ? photo.level : choice;
+        choice &&
+        !exact &&
+        photo &&
+        photo.cacheKey === photo.level.key &&
+        photo.level.zoom > choice.zoom &&
+        z > choice.zoom * 0.86
+          ? photo.level
+          : choice;
       if (!level) {
         // A return at a closer zoom can still use a previously decoded
         // smaller projection as a temporary inert cover. Never fetch it.
@@ -319,12 +400,12 @@ export function usePhoto(
         return;
       }
 
-      if (photo?.level.key === level.key && key !== level.key) {
+      if (photo?.cacheKey === level.key && key !== level.key) {
         stop();
         key = level.key;
       }
       if (key === level.key) {
-        if (photo?.level.key === key) set((v) => (v.wake === wake ? v : { wake, photo }));
+        if (photo?.cacheKey === key) set((v) => (v.wake === wake ? v : { wake, photo }));
         return;
       }
       stop();
@@ -333,8 +414,9 @@ export function usePhoto(
       // a loading fallback. Paint it in the same layout commit as the canvas.
       const hit = decoded.acquire(level.key);
       if (hit) {
-        if (photo) decoded.release(photo.level.key);
-        photo = { level, url: hit, row };
+        if (photo) decoded.release(photo.cacheKey);
+        photo = { level, url: hit, row, cacheKey: level.key };
+        prepareCover(row, level, lifetime.signal);
         set({ wake, photo });
         return;
       }
@@ -386,6 +468,7 @@ export function usePhoto(
     sync(true);
     schedule();
     return () => {
+      lifetime.abort();
       updates.delete(sync);
       revisions.delete(expired);
       release();

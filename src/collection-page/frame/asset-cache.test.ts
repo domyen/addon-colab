@@ -59,6 +59,8 @@ it('keeps the smallest idle tier through detail churn and a refused reservation'
     cache.store(key, { src: 'blob:' + key } as HTMLImageElement, 4, key === 'small');
     if (key !== 'busy') cache.release(key);
   }
+  expect(cache.reserve(4, true)).toBe(false);
+  expect(cache.peek('large')?.src).toBe('blob:large');
   expect(cache.reserve(10)).toBe(false);
   expect(cache.reserve(4)).toBe(true);
   expect(cache.acquire('small')).toBe('blob:small');
