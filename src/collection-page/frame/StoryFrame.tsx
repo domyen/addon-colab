@@ -24,7 +24,7 @@ import { measureNaturalStoryHeight, storyFrameUrl, storyManagerUrl } from './fra
 import { type LoadHandle, type LoadQueue, storyFrameQueue } from './load-queue';
 import { rememberPlaybackScroll } from './playback-scroll';
 import { openPausedFrame } from './paused-frame';
-import { overviewFrame, PhotoLayer, usePhoto } from './atlas';
+import { overviewFrame, PhotoLayer, usePhoto, useProfileCover } from './atlas';
 import { TourSlot, LiveOnly, ReturnFrames } from '../keep-alive';
 import { useNearViewport } from './use-near-viewport';
 import { rememberPaused } from './paused-return';
@@ -286,7 +286,6 @@ export function StoryFrame({
     visible,
   );
   const covered = useRef(false);
-  covered.current = !!photo?.photo || !!photo?.previous || !!refresh.previous;
   const [keyboardFocus, setKeyboardFocus] = useState(false);
   const focused = keyboardFocus || selected || inspecting || activeComment || live || (touring && !prefetch);
   const started = load.key === key && load.status.kind !== 'idle' && load.status.kind !== 'queued';
@@ -308,11 +307,22 @@ export function StoryFrame({
     return rememberPaused(canvas, setRecent, width * (height ?? measured ?? signedGeometry.height));
   }, [canRemember, key, width, height, measured, signedGeometry]);
   const retainedPause = readyForTour && ((canRemember && recent) || (photo?.needsStory && (classic || parkOverview)));
+  // A real renderer is already usable. Prepare a returning signed
+  // projection underneath it, including every visible detail strip.
+  const [prepared, setPrepared] = useState<string>();
+  const target = photo?.photo;
+  const targetKey = target && (target.band?.strips[0]?.key ?? target.cacheKey);
+  const preparing = visible && !parkOverview && readyForTour && photo && !photo.wake && !keep && targetKey !== prepared;
+  useLayoutEffect(() => {
+    if (!readyForTour && prepared) setPrepared(undefined);
+  }, [readyForTour, prepared]);
   const near = liveOnly
     ? (live || activeComment) && load.key === key && load.status.kind === 'ready'
     : slot
       ? !live && slot.itemId === itemId && slot.storyId === storyId
-      : (eligible && (!parkOverview || incoming || readyForTour || live) && (!photo || photo.wake)) ||
+      : (eligible &&
+          (!parkOverview || incoming || readyForTour || live) &&
+          (!photo || photo.wake || (visible && readyForTour && (!target || preparing)))) ||
         touring ||
         keep ||
         retainedPause;
@@ -559,7 +569,14 @@ export function StoryFrame({
   useLayoutEffect(() => {
     if (outgoing && !prior) outgoing.done();
   }, [outgoing, prior]);
-  const layer = overview ?? prior?.photo;
+  const cover = useProfileCover(
+    overview,
+    key,
+    visible && !parkOverview && !live && !ready && !failed && !retiring && !prior,
+  );
+  const layer = overview ?? prior?.photo ?? cover?.photo;
+  covered.current = !!layer || !!refresh.previous;
+  const incomingPhoto = preparing ? target : overview;
   const renderKey = overlay && signedGeometry?.levels[0]?.key;
   // A declared height, this exact document's last measurement, or compatible signed
   // CSS dimensions can stand in for pixels. Never turn a loose viewport estimate into
@@ -586,7 +603,9 @@ export function StoryFrame({
       data-colab-paused-return={canRemember && recent ? '' : undefined}
       data-colab-in-view={visible ? '' : undefined}
       data-colab-placeholder={placeholder ? '' : undefined}
-      data-colab-paint={prior || retiring ? 'updating' : ready || overview ? 'ready' : failed ? 'error' : 'pending'}
+      data-colab-paint={
+        prior || retiring || cover ? 'updating' : ready || overview ? 'ready' : failed ? 'error' : 'pending'
+      }
       onFocusCapture={() => setKeyboardFocus(true)}
       onBlurCapture={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setKeyboardFocus(false);
@@ -618,9 +637,25 @@ export function StoryFrame({
         overview={!!layer || !!retiring}
         placeholder={placeholder}
         stableChrome={!!itemId}
-        overlay={overlay?.({ iframe: ready ? iframeElement : null, status, still: !!overview, renderKey })}
+        overlay={overlay?.({
+          iframe: ready ? iframeElement : null,
+          status,
+          still: !!overview && !cover,
+          renderKey: cover ? undefined : renderKey,
+        })}
       >
-        {layer && <PhotoLayer photo={layer} previous={!!prior} />}
+        {[
+          incomingPhoto && (
+            <PhotoLayer
+              key={incomingPhoto.row.levels[0]!.key}
+              photo={incomingPhoto}
+              preparing={!!preparing}
+              onReady={preparing ? () => setPrepared(targetKey) : cover?.done}
+            />
+          ),
+          cover && <PhotoLayer key={cover.photo.row.levels[0]!.key} photo={cover.photo} dpr={cover.dpr} previous />,
+          prior && <PhotoLayer key="style" photo={prior.photo} previous />,
+        ]}
         {retiring && (
           <iframe
             key={retiring.key}
@@ -638,7 +673,7 @@ export function StoryFrame({
             }}
           />
         )}
-        {(retiring || prior) && (
+        {(retiring || prior || cover) && (
           <span
             role="status"
             style={{

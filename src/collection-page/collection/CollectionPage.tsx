@@ -138,7 +138,7 @@ import { type Draft, isTyping, useCommentModeKeys, useThreads } from '../comment
 import { isCollectionParked, onCollectionShown, useParked } from '../parked';
 import { frameSizeKey, readFrameSize, rememberFrameSize } from '../frame/frame-size';
 import { storyFrameUrl } from '../frame/frame-url';
-import { OverviewScope, useOverview, overviewFrame } from '../frame/atlas';
+import { currentPhoto, OverviewScope, useOverview, overviewFrame } from '../frame/atlas';
 import { StoryFrame, storyBodyHeight, storyFrameTitles } from '../frame/StoryFrame';
 import { CollectionNameMenu } from './CollectionNameMenu';
 import { CollectionToolbar } from './CollectionToolbar';
@@ -636,7 +636,7 @@ const CollectionItem = memo(function CollectionItem({
           !event.ctrlKey &&
           !event.altKey &&
           !el.closest('[data-colab-comment-surface]') &&
-          el.closest('[data-status]')?.querySelector('[data-colab-photo]') &&
+          currentPhoto(el) &&
           !el.closest('[data-colab-canvas]')?.matches('[data-panning],[data-space],[data-interacting]')
         ) {
           if (event.detail === 2 && !event.shiftKey) {

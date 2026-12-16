@@ -36,8 +36,8 @@ try {
   assert(await composer.evaluate((el) => el.ownerDocument.activeElement === el));
   assert.equal(await root.locator('[data-story-frame-live]').count(), 0);
   await doc.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await item('a').locator('[data-story-frame-title]').focus();
-  await page.keyboard.press('i');
+  await item('a').locator('[data-story-frame-iframe][data-story-frame-open]').waitFor();
+  await item('a').getByRole('button', { name: 'Live', exact: true }).click();
   await ready('a');
   assert.equal(await root.locator('[data-inspecting]').count(), 1);
   assert.equal(await root.locator('[data-story-frame-live]').count(), 1);

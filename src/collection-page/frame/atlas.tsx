@@ -32,9 +32,30 @@ export const OverviewScope = React.createContext(false);
 const cache = new AssetCache(4 * 1024 * 1024);
 let index: Atlas | undefined;
 let pending: Promise<void> | undefined;
+let requested: string | undefined;
+const viewers = new Set<() => void>();
+const beforeChange = new Set<() => void>();
+const subscribe = (notify: () => void) => {
+  viewers.add(notify);
+  return () => {
+    viewers.delete(notify);
+  };
+};
+let switching = false;
+const snapshot = () => (switching ? null : index);
+const notify = () => {
+  for (const fn of viewers) fn();
+};
 let disabled = false;
 const revisions = new Set<(style?: boolean) => void>();
 const colorScheme = () => (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light');
+const mediaKey = () =>
+  JSON.stringify([
+    colorScheme(),
+    devicePixelRatio,
+    matchMedia('(prefers-reduced-motion: reduce)').matches,
+    navigator.userAgent,
+  ]);
 const headers = (key: string) => ({
   'x-colab-fit': key,
   'x-colab-revision': index?.sig ?? '',
@@ -58,13 +79,24 @@ function unchanged() {
     index.motion === matchMedia('(prefers-reduced-motion: reduce)').matches
   );
 }
+// A media query can change before its change event is delivered.
+export function currentPhoto(element: Element) {
+  return (
+    !!unchanged() &&
+    !!element.closest('[data-colab-paint="ready"]') &&
+    !!element.closest('[data-status]')?.querySelector('[data-colab-photo]')
+  );
+}
 export function invalidate() {
   if (disabled) return;
   cache.clear();
   decoded.clear();
   disabled = true;
+  switching = false;
+  pending = undefined;
   index = undefined;
   for (const fn of revisions) fn();
+  notify();
 }
 export function expire(keys: unknown, reason?: unknown) {
   if (!index && !pending) return;
@@ -97,7 +129,19 @@ export function expire(keys: unknown, reason?: unknown) {
 // Start alongside the collection module, before its first React layout.
 // No image is requested here and ordinary stories have no manifest cost.
 function loadIndex() {
-  return (pending ??= fetch(path, {
+  const profile = mediaKey();
+  if (pending && requested === profile) return pending;
+  // A media change is reversible. Retain only painted layers as inert
+  // covers. Never let the old manifest admit another request or render.
+  if (index) {
+    switching = true;
+    for (const hold of beforeChange) hold();
+    leadJob?.abort.abort();
+    index = undefined;
+    notify();
+  }
+  requested = profile;
+  const job = fetch(path, {
     method: 'POST',
     headers: headers('manifest'),
     cache: 'no-store',
@@ -110,38 +154,58 @@ function loadIndex() {
     .then(async (r) => {
       if (!r.ok || r.headers.get('Content-Type') !== 'application/json') throw Error();
       const data: Atlas = await r.json();
-      if (!disabled && data.rows.length > 0 && data.rows.length <= 128) index = data;
-      if (!unchanged()) invalidate();
-      else if (data.largeDecodedCache === true)
-        decoded.setLimit((data.regionalDetail === true ? 160 : 96) * 1024 * 1024);
+      if (pending !== job || disabled || profile !== mediaKey()) return;
+      if (data.rows.length > 0 && data.rows.length <= 128) index = data;
+      if (!unchanged()) index = undefined;
+      if (index?.largeDecodedCache === true) decoded.setLimit((index.regionalDetail === true ? 160 : 96) * 1024 * 1024);
     })
-    .catch(invalidate));
+    .catch(() => {
+      // A missing profile uses ordinary frozen stories. A later change
+      // can still request a compatible manifest in this document.
+    })
+    .finally(() => {
+      if (pending !== job || disabled) return;
+      if (profile !== mediaKey()) void loadIndex();
+      else {
+        switching = false;
+        notify();
+      }
+    });
+  pending = job;
+  return job;
 }
 export function prepareOverview() {
   if (enabled()) void loadIndex();
 }
 export function useOverview() {
   const should = enabled();
-  const [wait, set] = useState(should && !index);
+  const atlas = React.useSyncExternalStore(subscribe, snapshot, snapshot);
+  const [wait, set] = useState(should && !atlas);
   useLayoutEffect(() => {
     if (!should) return;
     let alive = true;
-    void loadIndex().then(() => {
-      if (alive) set(false);
-    });
-    const media = matchMedia('(prefers-reduced-motion: reduce)');
-    const resize = () => {
-      if (index && !unchanged()) invalidate();
+    const refresh = () => {
+      if (disabled) return;
+      void loadIndex().then(() => {
+        if (alive) set(false);
+      });
     };
-    window.addEventListener('resize', resize);
-    media.addEventListener('change', resize);
+    refresh();
+    const media = matchMedia('(prefers-reduced-motion: reduce)');
     const scheme = matchMedia('(prefers-color-scheme:dark)');
-    scheme.addEventListener('change', resize);
+    // End the previous signature's input eligibility in the media event,
+    // before the next paint. Repeated mounted collections share one job.
+    const changed = () => {
+      if (requested !== mediaKey()) flushSync(refresh);
+    };
+    window.addEventListener('resize', changed);
+    media.addEventListener('change', changed);
+    scheme.addEventListener('change', changed);
     return () => {
       alive = false;
-      window.removeEventListener('resize', resize);
-      media.removeEventListener('change', resize);
-      scheme.removeEventListener('change', resize);
+      window.removeEventListener('resize', changed);
+      media.removeEventListener('change', changed);
+      scheme.removeEventListener('change', changed);
     };
   }, [should]);
   return should && wait;
@@ -151,7 +215,15 @@ export function useOverview() {
 export function overviewFrame(src: string, width: number) {
   if (index && unchanged()) return matchingFootprint(index.rows, location.origin, src, width);
 }
-type Photo = { row: Row; level: Level; url: string; cacheKey: string; band?: NativeBand; bandFailure?: () => void };
+type Photo = {
+  row: Row;
+  level: Level;
+  url: string;
+  cacheKey: string;
+  band?: NativeBand;
+  bandFailure?: () => void;
+  keepTop?: boolean;
+};
 // A project capture can be expensive. Queue before sending the request so
 // that pan or a new tour destination can still retire it. Decodes share a
 // separate, bounded local budget and never queue ahead of an interactive wake.
@@ -469,7 +541,8 @@ export function usePhoto(
     if (index) schedule();
   }, [active]);
   const scoped = React.useContext(OverviewScope);
-  const row = scoped && allow && index && matchingRender(index.rows, location.origin, src, width, height);
+  const atlas = React.useSyncExternalStore(subscribe, snapshot, snapshot);
+  const row = scoped && allow && atlas && matchingRender(atlas.rows, location.origin, src, width, height);
   useLayoutEffect(() => {
     const el = ref.current;
     const root = el?.closest<HTMLElement>('[data-colab-canvas]');
@@ -579,7 +652,11 @@ export function usePhoto(
       else fail();
     };
     const sync = (hitsOnly = false) => {
-      if (!unchanged() || !row.levels.length) {
+      if (!unchanged() || !index?.rows.includes(row)) {
+        stop();
+        return;
+      }
+      if (!row.levels.length) {
         fail();
         return;
       }
@@ -768,6 +845,7 @@ export function usePhoto(
       retire();
     };
   }, [ref, row]);
+  if (atlas === null && scoped && allow) return { wake: active };
   return row
     ? {
         wake: active || view.wake,
@@ -777,12 +855,54 @@ export function usePhoto(
         previous: unchanged() && view.previous?.photo.row === row ? view.previous : undefined,
         photo:
           unchanged() && view.photo?.row === row && row.levels.includes(view.photo.level)
-            ? view.band && row[view.band]
-              ? { ...view.photo, band: row[view.band], bandFailure: bandFailure.current }
-              : view.photo
+            ? {
+                ...view.photo,
+                band: view.band && row[view.band],
+                bandFailure: bandFailure.current,
+                keepTop: view.needsStory,
+              }
             : undefined,
       }
     : undefined;
+}
+// Hold a single mounted presentation through a media change. This is
+// separate from the new row: no signature, hit target or comment identity
+// transfers. Released strips and the base share the existing pixel budget.
+export function useProfileCover(photo: Photo | undefined, identity: string, eligible: boolean) {
+  const [held, set] = useState<{ photo: Photo; identity: string; dpr: number }>();
+  useLayoutEffect(() => {
+    if (!photo || !eligible || held) return;
+    const hold = () => {
+      if (index?.rows.includes(photo.row) && decoded.acquire(photo.cacheKey)) set({ photo, identity, dpr: index.dpr });
+    };
+    beforeChange.add(hold);
+    return () => {
+      beforeChange.delete(hold);
+    };
+  }, [photo, eligible, identity, held]);
+  useLayoutEffect(() => {
+    if (!held) return;
+    const clear = () => set(undefined);
+    revisions.add(clear);
+    const timeout = window.setTimeout(clear, 8500);
+    return () => {
+      window.clearTimeout(timeout);
+      revisions.delete(clear);
+      decoded.release(held.photo.cacheKey);
+    };
+  }, [held]);
+  const current =
+    held &&
+    eligible &&
+    held.identity === identity &&
+    !disabled &&
+    held.photo.row.levels[0]?.key !== photo?.row.levels[0]?.key
+      ? held
+      : undefined;
+  useLayoutEffect(() => {
+    if (held && !current) set(undefined);
+  }, [held, current]);
+  return current && { ...current, done: () => set((value) => (value === current ? undefined : value)) };
 }
 type SharpStrip = { strip: NativeStrip; url: string };
 function SharpBand({
@@ -790,14 +910,26 @@ function SharpBand({
   band,
   onFailure,
   onPaintable,
+  frozen,
+  previous,
+  preparing,
+  dpr,
 }: {
   image: RefObject<HTMLImageElement | null>;
   band: NativeBand;
   onFailure?: () => void;
   onPaintable: (band: NativeBand) => void;
+  frozen: boolean;
+  previous: boolean;
+  preparing: boolean;
+  dpr: number;
 }) {
   const [painted, setPainted] = useState<SharpStrip[]>([]);
   const [nativeScale, setNativeScale] = useState(false);
+  const required = React.useRef<NativeStrip[]>([]);
+  const loaded = React.useRef(new Set<string>());
+  const paused = React.useRef(frozen);
+  paused.current = frozen;
   useLayoutEffect(() => {
     const img = image.current;
     const stage = img?.parentElement;
@@ -807,7 +939,7 @@ function SharpBand({
     const painted = new Map<string, SharpStrip>();
     const wanted = new Set<string>();
     const trailing = new Set<string>();
-    const factor = band.zoom * devicePixelRatio;
+    const factor = band.zoom * dpr;
     let pending: { key: string; abort: AbortController } | undefined;
     let request: ReturnType<typeof requestAnimationFrame> | undefined;
     let sampling: boolean | undefined;
@@ -821,7 +953,7 @@ function SharpBand({
       // have already painted. Reattach those hits immediately on remount.
       const outside = stageRect.right <= viewport.left || stageRect.left >= viewport.right;
       if (!unchanged() || !z) return;
-      if (root.closest('[data-colab-parked]') || (outside && !hitsOnly)) {
+      if (paused.current || root.closest('[data-colab-parked]') || (outside && !hitsOnly)) {
         pending?.abort.abort();
         pending = undefined;
         return;
@@ -836,6 +968,7 @@ function SharpBand({
       if (Math.abs(top - lastTop) > 1) direction = top >= lastTop ? 1 : -1;
       lastTop = top;
       const { visible, nearby, lead } = stripWindow(band.strips, top, bottom, direction);
+      required.current = visible;
       if (visible.length > 5) {
         if (!outside) onFailure?.();
         return;
@@ -851,6 +984,7 @@ function SharpBand({
       for (const [key] of painted)
         if (!wanted.has(key)) {
           painted.delete(key);
+          loaded.current.delete(key);
           decoded.release(key);
           trailing.add(key);
           changed = true;
@@ -876,7 +1010,7 @@ function SharpBand({
       pending = job;
       void decode(missing, job.abort.signal, false)
         .then(() => {
-          if (life.signal.aborted || job.abort.signal.aborted || !wanted.has(missing.key)) {
+          if (life.signal.aborted || job.abort.signal.aborted || paused.current || !wanted.has(missing.key)) {
             decoded.release(missing.key);
             return;
           }
@@ -890,7 +1024,7 @@ function SharpBand({
           setPainted([...painted.values()].sort((a, b) => a.strip.y - b.strip.y));
         })
         .catch(() => {
-          if (!job.abort.signal.aborted && !life.signal.aborted) onFailure?.();
+          if (!paused.current && !job.abort.signal.aborted && !life.signal.aborted) onFailure?.();
         })
         .finally(() => {
           if (pending === job) {
@@ -922,14 +1056,19 @@ function SharpBand({
       // reclaim released strips, instead of discarding a revisit's pixels.
       for (const key of painted.keys()) decoded.release(key);
     };
-  }, [band, image, onFailure]);
-  const factor = band.zoom * devicePixelRatio;
+  }, [band, image, onFailure, dpr]);
+  const factor = band.zoom * dpr;
   return painted.map(({ strip, url }) => (
     <img
       key={strip.key}
       src={url}
-      data-colab-native-strip={strip.y}
-      onLoad={() => onPaintable(band)}
+      data-colab-native-strip={previous || preparing ? undefined : strip.y}
+      data-colab-retiring-strip={previous ? strip.y : undefined}
+      onLoad={() => {
+        loaded.current.add(strip.key);
+        if (!frozen && required.current.length && required.current.every((s) => loaded.current.has(s.key)))
+          onPaintable(band);
+      }}
       alt=""
       aria-hidden
       draggable={false}
@@ -937,6 +1076,7 @@ function SharpBand({
         pointerEvents: 'none',
         position: 'absolute',
         maxWidth: 'none',
+        visibility: preparing ? 'hidden' : undefined,
         imageRendering: nativeScale ? 'pixelated' : undefined,
         left: -band.dx / factor,
         top: (strip.cropY - band.dy) / factor,
@@ -946,24 +1086,48 @@ function SharpBand({
     />
   ));
 }
-export function PhotoLayer({ photo, previous }: { photo: Photo; previous?: boolean }) {
+export function PhotoLayer({
+  photo,
+  previous = false,
+  preparing = false,
+  dpr = devicePixelRatio,
+  onReady,
+}: {
+  photo: Photo;
+  previous?: boolean;
+  preparing?: boolean;
+  dpr?: number;
+  onReady?: () => void;
+}) {
   const { level: l, url } = photo;
   const image = React.useRef<HTMLImageElement>(null);
-  const factor = l.zoom * devicePixelRatio;
+  const factor = l.zoom * dpr;
   const [paintable, setPaintable] = useState<NativeBand>();
   const { band, topDetail } = photo.row;
   // Keep each layer in its own projection. When zooming into a warmed
   // page the old strips stay at their original scale until the new crop
   // has loaded in the DOM. A revised band cannot inherit this permission.
   const promoting = !!topDetail && photo.band === topDetail && paintable === band;
+  // The regional crop can still cover part of a taller viewport. Keep
+  // that exact region if the next band misses, until real pixels replace it.
+  const retainingTop =
+    !!topDetail && paintable === topDetail && photo.band !== topDetail && (!!photo.band || !!photo.keepTop);
+  const painted = (next: NativeBand) => {
+    if (previous || next !== photo.band) return;
+    // A lower detail band is useful below a regional crop, but does
+    // not replace the sharper rows while the real story is starting.
+    if (!retainingTop || !photo.keepTop) setPaintable(next);
+    onReady?.();
+  };
   return (
     <>
       <img
         ref={image}
-        data-colab-photo={previous ? undefined : l.bucket}
-        data-colab-asset={previous ? undefined : l.key}
+        data-colab-photo={previous || preparing ? undefined : l.bucket}
+        data-colab-asset={previous || preparing ? undefined : l.key}
         data-colab-retiring-photo={previous ? '' : undefined}
         src={url}
+        onLoad={photo.band ? undefined : onReady}
         aria-hidden
         alt=""
         draggable={false}
@@ -971,28 +1135,37 @@ export function PhotoLayer({ photo, previous }: { photo: Photo; previous?: boole
           pointerEvents: 'none',
           position: 'absolute',
           maxWidth: 'none',
+          visibility: preparing ? 'hidden' : undefined,
           left: -l.dx / factor,
           top: -l.dy / factor,
           width: l.cols / factor,
           height: l.rows / factor,
         }}
       />
-      {!previous && band && (photo.band === band || promoting) && (
+      {band && (photo.band === band || promoting) && (
         <SharpBand
           key={band.strips[0]?.key}
           image={image}
           band={band}
-          onFailure={promoting ? undefined : photo.bandFailure}
-          onPaintable={setPaintable}
+          onFailure={photo.bandFailure}
+          onPaintable={painted}
+          dpr={dpr}
+          previous={previous}
+          preparing={preparing}
+          frozen={previous || promoting}
         />
       )}
-      {!previous && topDetail && photo.band === topDetail && (
+      {topDetail && (photo.band === topDetail || retainingTop) && (
         <SharpBand
           key={topDetail.strips[0]?.key}
           image={image}
           band={topDetail}
           onFailure={photo.bandFailure}
-          onPaintable={setPaintable}
+          onPaintable={painted}
+          dpr={dpr}
+          previous={previous}
+          preparing={preparing}
+          frozen={previous || retainingTop}
         />
       )}
     </>
