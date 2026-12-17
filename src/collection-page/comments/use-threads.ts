@@ -302,8 +302,8 @@ export function isTyping(event: KeyboardEvent): boolean {
 }
 
 /**
- * `C` toggles commenting and Escape steps out of it (`escape`), on the collection page's document and
- * in every story frame on it (a live story has focus once it is pressed). Escape is left to whatever
+ * `C` toggles commenting and Escape steps out of it (`escape`), on the collection page's document, in
+ * every story frame on it (a live story has focus once it is pressed), and in Storybook's manager. Escape is left to whatever
  * handles it first (a composer, a popover, the sidebar's open conversation).
  */
 export function useCommentModeKeys(doc: Document | null, toggle: () => void, leave: () => void, collectionId: string) {
@@ -323,6 +323,24 @@ export function useCommentModeKeys(doc: Document | null, toggle: () => void, lea
       }
     };
     doc.addEventListener('keydown', onKeyDown);
-    return () => doc.removeEventListener('keydown', onKeyDown);
+    // Focus is often still in Storybook's manager: on a fresh load, after a click in its sidebar, and after
+    // a click on empty canvas, which never moves focus (#77). Take its keys while nothing there wants them
+    // (its body has focus) or the pointer is over this page.
+    const view = doc.defaultView;
+    const manager = view && view.frameElement?.id === 'storybook-preview-iframe' ? view.parent.document : null;
+    const onManagerKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as Element | null;
+      if (target !== manager?.body && target !== manager?.documentElement && !doc.documentElement.matches(':hover'))
+        return;
+      if (target?.closest?.('[role="textbox"], [role="menu"], [role="dialog"], [role="combobox"]')) return;
+      onKeyDown(event);
+      // Ahead of the sidebar tree's type-ahead, which would otherwise take a `C` for itself.
+      if (event.defaultPrevented) event.stopPropagation();
+    };
+    manager?.addEventListener('keydown', onManagerKeyDown, true);
+    return () => {
+      doc.removeEventListener('keydown', onKeyDown);
+      manager?.removeEventListener('keydown', onManagerKeyDown, true);
+    };
   }, [doc, collectionId]);
 }
