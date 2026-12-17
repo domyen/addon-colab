@@ -58,7 +58,7 @@ export function createTour(
       prior.collectionId !== route.transfer.source ||
       canvas.matches('[data-panning],[data-interacting],[data-selecting],[data-space]') ||
       canvas.querySelector(
-        '[data-colab-draft-pin],[data-story-frame-live],[data-inspecting],textarea:focus,input:focus',
+        '[data-colab-has-draft],[data-colab-draft-pin],[data-story-frame-live]:not([data-colab-auto-live]),iframe:focus,[data-inspecting],textarea:focus,input:focus',
       ) ||
       canvas.querySelector('[data-colab-item][data-selected]')?.getAttribute('data-colab-item') !== prior.itemId
     )
@@ -220,7 +220,12 @@ export function createTour(
       const item = matches[0];
       if (matches.length !== 1 || item?.dataset.colabItemStory !== stop.storyId) throw Error('not found');
       const holder = item.querySelector<HTMLElement>('[data-story-frame]');
-      if (!holder || holder.hasAttribute('data-story-frame-live')) throw Error('frame unavailable');
+      if (
+        !holder ||
+        holder.matches('[data-story-frame-live]:not([data-colab-auto-live])') ||
+        holder.querySelector('iframe:focus')
+      )
+        throw Error('frame unavailable');
       const standard = tour.session;
       const ring = standard ? priority(tour.stops, index, resolved) : [];
       const local = (s: Tour['stops'][number]) =>
@@ -228,7 +233,9 @@ export function createTour(
       const find = (s: Tour['stops'][number]) => {
         const items = canvas.querySelectorAll<HTMLElement>('[data-colab-item="' + CSS.escape(s.itemId) + '"]');
         if (items.length !== 1 || items[0]?.dataset.colabItemStory !== s.storyId) return null;
-        return items[0].querySelector<HTMLElement>('[data-story-frame]:not([data-story-frame-live])');
+        return items[0].querySelector<HTMLElement>(
+          '[data-story-frame]:not([data-story-frame-live]:not([data-colab-auto-live])):not(:has(iframe:focus))',
+        );
       };
       for (const [id, ctrl] of leases)
         if (!ring.some((s) => s.pinId === id)) {
@@ -291,7 +298,11 @@ export function createTour(
             if (frame.dataset.storyFrameStatus === 'ready' && frame.querySelector('iframe[data-story-frame-open]')) {
               frame.dispatchEvent(new CustomEvent('colab-tour-hold', { detail: lease(s.pinId), bubbles: true }));
               cursor++;
-            } else if (frame.dataset.storyFrameStatus === 'idle' || frame.dataset.storyFrameStatus === 'queued') {
+            } else if (
+              frame.dataset.storyFrameStatus === 'idle' ||
+              frame.dataset.storyFrameStatus === 'queued' ||
+              frame.hasAttribute('data-colab-auto-live')
+            ) {
               if (!requested.has(frame)) {
                 requested.add(frame);
                 frame.dispatchEvent(new CustomEvent('colab-tour-next', { detail: lease(s.pinId), bubbles: true }));
@@ -303,9 +314,9 @@ export function createTour(
         let timerId = window.setTimeout(tick, 0);
         life.signal.addEventListener('abort', () => clearTimeout(timerId), { once: true });
       }
-      const cold = holder.dataset.storyFrameStatus !== 'ready';
+      const cold = holder.dataset.storyFrameStatus !== 'ready' || holder.hasAttribute('data-colab-auto-live');
       holder.dispatchEvent(new CustomEvent('colab-tour-wake', { bubbles: true, detail: life.signal }));
-      while (holder.dataset.storyFrameStatus !== 'ready') {
+      while (holder.dataset.storyFrameStatus !== 'ready' || holder.hasAttribute('data-story-frame-live')) {
         if (!holder.isConnected || holder.dataset.storyFrameStatus === 'error') throw Error('frame unavailable');
         await wait();
       }

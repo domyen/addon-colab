@@ -551,7 +551,7 @@ interface CollectionItemProps extends ReturnType<typeof resizeSpace> {
   /** Stories at a temporary width, in this collection. */
   temporaryCount: number;
   options: readonly ViewportOption[];
-  live: boolean;
+  live?: boolean;
   /** The page's globals for the frame's URL (`frameGlobalsParam`). */
   globals: string;
   actions: { readonly current: ItemActions | null };
@@ -614,7 +614,7 @@ const CollectionItem = memo(function CollectionItem({
   const height = storyBodyHeight(item.height, natural ?? frame.estimatedHeight);
   const controlScale = React.useContext(ControlScaleContext);
   const protectScale =
-    live ||
+    live === true ||
     selected ||
     moving ||
     inspecting ||
@@ -694,6 +694,7 @@ const CollectionItem = memo(function CollectionItem({
         const el = event.target as Element;
         if (
           !readOnly &&
+          !commentMode &&
           event.button === 0 &&
           !event.metaKey &&
           !event.ctrlKey &&
@@ -702,20 +703,8 @@ const CollectionItem = memo(function CollectionItem({
           currentPhoto(el) &&
           !el.closest('[data-colab-canvas]')?.matches('[data-panning],[data-space],[data-interacting]')
         ) {
-          if (event.detail === 2 && !event.shiftKey) {
-            const draft = new CustomEvent('colab-image-draft', {
-              cancelable: true,
-              detail: { x: event.clientX, y: event.clientY },
-            });
-            // A photo double-click is only a comment request. A rejected point
-            // (including a second draft) must never fall through to Live inspection.
-            event.preventDefault();
-            event.stopPropagation();
-            const layer = el.closest('[data-status]')?.querySelector('[data-colab-comment-layer]');
-            if (layer?.dispatchEvent(draft) === false)
-              commentActions.current?.pressPreview?.(item.id, false, true, true);
-            return;
-          }
+          // A visible cover previews pending navigation. It cannot opt into comments or
+          // synthesize an activation on the coming iframe.
           commentActions.current?.pressPreview?.(item.id, event.shiftKey, false);
           return;
         }
@@ -748,14 +737,16 @@ const CollectionItem = memo(function CollectionItem({
         estimatedHeight={frame.estimatedHeight}
         onMeasure={(height) => {
           setNatural(height);
-          if (!parked && !live && frame.hintKey && previewWidth === null && temporaryWidth === undefined)
+          if (!parked && live === false && frame.hintKey && previewWidth === null && temporaryWidth === undefined)
             rememberFrameSize(frame.hintKey, width, height);
         }}
         viewport={frame.global}
         globals={globals}
         hold={frame.pending}
         inspecting={inspecting}
-        requireReal={openCount > 0 || !!openThread || moving || !!draft}
+        commenting={commentMode && !readOnly}
+        autoPlay={live === undefined}
+        requireReal={(commentMode && openCount > 0) || !!openThread || moving || !!draft}
         activeComment={!!openThread || !!draft || moving}
         parkOverview={parked && !!document.querySelector('meta[name="colab-fit"]')}
         overlay={(frame) => (
@@ -768,10 +759,11 @@ const CollectionItem = memo(function CollectionItem({
             renderKey={frame.renderKey}
             iframe={parked ? null : frame.iframe}
             status={frame.status}
-            live={live}
+            live={frame.live}
             threads={threads}
+            showAnnotations={commentMode || inspecting || frame.guided || !!draft?.agent}
             mode={(commentMode || inspecting) && !readOnly}
-            inspection={readOnly || commentMode ? undefined : inspecting ? 'inspect' : 'select'}
+            inspection={!readOnly && inspecting && !commentMode ? 'inspect' : undefined}
             draft={draft}
             openId={openThread}
             reveal={reveal}
@@ -1928,7 +1920,7 @@ function LoadedPage({
         temporaryWidth={temporary.widths.get(id)}
         temporaryCount={temporary.widths.size}
         options={options}
-        live={live[id] ?? false}
+        live={live[id]}
         globals={frameGlobals}
         actions={actions}
         threads={byItem.get(id)}

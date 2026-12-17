@@ -34,6 +34,7 @@ interface StoryFrameViewProps {
   bodyHeight: number;
   note?: string;
   live: boolean;
+  autoLive?: boolean;
   inspecting?: boolean;
   status: FrameStatus;
   onLiveChange?: (live: boolean) => void;
@@ -323,6 +324,7 @@ export function StoryFrameView({
   bodyHeight,
   note,
   live,
+  autoLive,
   inspecting,
   status,
   onLiveChange,
@@ -360,7 +362,7 @@ export function StoryFrameView({
     ? 'Playback is unavailable until the preview is ready'
     : live
       ? 'Pause this preview'
-      : 'Interact with this story instead of inspecting elements';
+      : 'Resume interactive playback';
   const liveStatus = live
     ? inspecting
       ? 'Preview is playing. Escape exits inspection.'
@@ -396,6 +398,7 @@ export function StoryFrameView({
       data-story-frame-width={width}
       data-story-frame-status={status.kind}
       data-story-frame-live={live ? '' : undefined}
+      data-colab-auto-live={autoLive ? '' : undefined}
       data-story-frame-narrow={width < NARROW_STORY_WIDTH ? '' : undefined}
       data-story-frame-selected={selected ? '' : undefined}
       data-story-frame-controls={controls}

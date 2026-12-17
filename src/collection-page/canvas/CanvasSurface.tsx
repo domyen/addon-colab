@@ -892,7 +892,13 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
     };
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('pointerdown', onPointerDown, true);
+    const pressStory = () => {
+      pressedAt.current = performance.now();
+    };
+    const root = rootRef.current;
+    root?.addEventListener('colab-frame-press', pressStory);
     return () => {
+      root?.removeEventListener('colab-frame-press', pressStory);
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
     };

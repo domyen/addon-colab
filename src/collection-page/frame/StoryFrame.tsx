@@ -2,10 +2,9 @@
  * One story in its own iframe (`iframe.html?id=…&viewMode=story`), cheap enough to put many on a page:
  * - it loads only when near the viewport, through a shared queue that boots one frame at a time,
  *   and unloads when far away, leaving a placeholder of the same size;
- * - it is frozen by default (`freeze=finished`: animations finished and paused, no interaction);
- *   once frozen, element pickers can see into it (`paused-frame.ts`; the iframe is then marked
- *   `data-story-frame-open`); the Live switch reloads it without `freeze`, so it is interactive and
- *   hot-reloads;
+ * - the collection requests Live by default, using any validated still under the boot. Explicit
+ *   Pause and ordered review use the frozen story. Once frozen, element pickers can see into it
+ *   (`paused-frame.ts`; the iframe is then marked `data-story-frame-open`).
  * - its height follows the story's rendered height (measured in the nested document, which is
  *   same-origin, at no height so a story that fills the viewport measures to its content) unless a
  *   height is given, in which case the story scrolls inside it;
@@ -58,6 +57,10 @@ interface StoryFrameProps {
   note?: string;
   /** Interactive and hot-reloading instead of frozen. */
   live?: boolean;
+  /** Prefer interactive playback after the shared gestural boot hold, without a permanent lease. */
+  autoPlay?: boolean;
+  /** The Comments surface owns input without replacing the Live document. */
+  commenting?: boolean;
   /** Playback may run while the comment surface owns input. */
   inspecting?: boolean;
   /** Called when the Live switch is pressed. The frame switches either way; `live` changes override it. */
@@ -123,6 +126,8 @@ interface StoryFrameOverlayProps {
   status: FrameStatus;
   still?: boolean;
   renderKey?: string;
+  live: boolean;
+  guided: boolean;
 }
 
 interface IndexEntry {
@@ -158,6 +163,8 @@ export function StoryFrame({
   estimatedHeight,
   note,
   live: liveProp = false,
+  autoPlay = false,
+  commenting = false,
   inspecting = false,
   onLiveChange,
   onRemove,
@@ -192,7 +199,11 @@ export function StoryFrame({
   const measured = measurement?.size === size ? measurement.height : undefined;
   /** Bumped to reload the iframe (Retry). */
   const [boot, setBoot] = useState(0);
-  const [live, setLive] = useState(liveProp);
+  // Auto requests the Live URL even before intersection. The visibility/queue gate below still
+  // owns mounting. In particular, a new visible tile must not boot a frozen document first.
+  const [live, setLive] = useState(() => liveProp || (autoPlay && !slot));
+  const autoLive = autoPlay && live && !liveProp;
+  const blockInput = inspecting || commenting;
   const src = storyFrameUrl(storyId, { live, base: document.baseURI, viewport, globals });
 
   const [acceptUpdate] = useState(createFrozenUpdateGate);
@@ -216,11 +227,6 @@ export function StoryFrame({
     },
     [live, iframeElement, load, key, src, size],
   );
-  const previousProp = useRef(liveProp);
-  useLayoutEffect(() => {
-    if (liveProp !== previousProp.current) playback(liveProp);
-    previousProp.current = liveProp;
-  }, [liveProp, playback]);
   const onMeasureRef = useRef(onMeasure);
   onMeasureRef.current = onMeasure;
 
@@ -230,7 +236,7 @@ export function StoryFrame({
   const [tourLease, setTourLease] = useState<AbortSignal>();
   useEffect(() => {
     const root = rootRef.current;
-    if (!root || live || !document.querySelector('meta[name="colab-guidance"]')) return;
+    if (!root || (live && !autoLive) || !document.querySelector('meta[name="colab-guidance"]')) return;
     const wake = (event: Event) => {
       const signal = (event as CustomEvent<AbortSignal>).detail;
       if (!signal || signal.aborted || typeof signal.addEventListener !== 'function') return;
@@ -246,7 +252,8 @@ export function StoryFrame({
       root.removeEventListener('colab-tour-wake', wake);
       root.removeEventListener('colab-tour-next', wake);
     };
-  }, [live]);
+  }, [live, autoLive]);
+  const requestedTour = !!tourLease && !tourLease.aborted;
   const touring = !!tourLease && !tourLease.aborted && !live;
   // Preserve a ready, unchanged paused document while this ordered review
   // is active. Unlike a wake, this signal cannot start or restart a load.
@@ -283,11 +290,15 @@ export function StoryFrame({
   );
   const covered = useRef(false);
   const [keyboardFocus, setKeyboardFocus] = useState(false);
-  const focused = keyboardFocus || selected || inspecting || activeComment || live || (touring && !prefetch);
+  // The iframe's own focus is in a different document. A plain pointer click can focus its
+  // owner without a React focus event, but focus is still observable when an eviction is proposed.
+  const inUse = keyboardFocus || (!!iframeElement && iframeElement === iframeElement.ownerDocument.activeElement);
+  const pinnedLive = live && !autoLive;
+  const focused = inUse || selected || inspecting || activeComment || pinnedLive || (touring && !prefetch);
   const started = load.key === key && load.status.kind !== 'idle' && load.status.kind !== 'queued';
   // Use hysteresis for already mounted documents, never for issuing new work.
   // A Live document or an active draft must survive a pan outside the canvas.
-  const eligible = visible || (started && (classic || live || activeComment || inspecting));
+  const eligible = visible || (started && (classic || pinnedLive || inUse || activeComment || inspecting));
   // An incoming canvas is inert under the outgoing paint, but may boot
   // visible stories through the same queue before input ownership changes.
   const incoming = parkOverview && !!rootRef.current?.closest('[data-colab-incoming]');
@@ -317,11 +328,11 @@ export function StoryFrame({
     if (!readyForTour && prepared) setPrepared(undefined);
   }, [readyForTour, prepared]);
   const near = liveOnly
-    ? (live || activeComment) && load.key === key && load.status.kind === 'ready'
+    ? (pinnedLive || inUse || activeComment) && load.key === key && load.status.kind === 'ready'
     : slot
       ? !live && slot.itemId === itemId && slot.storyId === storyId
       : (eligible &&
-          (!parkOverview || incoming || readyForTour || live) &&
+          (!parkOverview || incoming || readyForTour || pinnedLive || inUse || activeComment) &&
           (!photo || photo.wake || (visible && readyForTour && (!target || preparing)))) ||
         touring ||
         keep ||
@@ -359,9 +370,9 @@ export function StoryFrame({
   const [attempt, setAttempt] = useState(0);
   useLayoutEffect(() => {
     if (!resume || !returning) return;
-    returning.inert = !!inspecting;
+    returning.inert = blockInput;
     setLoad({ key, status: { kind: 'ready' } });
-  }, [resume, returning, inspecting, key]);
+  }, [resume, returning, blockInput, key]);
   useEffect(() => {
     if (!near) {
       // A jump back must not let the evicted iframe's ready status release its new queue slot.
@@ -395,9 +406,9 @@ export function StoryFrame({
     if (!near || hold) return;
     handleRef.current?.prioritize(
       focused ? 'focus' : slot || touring || reviewing ? 'adjacent' : photo?.zoomTarget ? 'zoom' : 'visible',
-      live,
+      pinnedLive,
     );
-  }, [focused, touring, reviewing, slot, near, hold, key, queue, photo?.zoomTarget, live, attempt]);
+  }, [focused, touring, reviewing, slot, near, hold, key, queue, photo?.zoomTarget, pinnedLive, attempt]);
 
   useEffect(() => {
     if (status.kind === 'ready' || status.kind === 'missing' || status.kind === 'error') handleRef.current?.release();
@@ -582,21 +593,48 @@ export function StoryFrame({
   const ready = status.kind === 'ready';
   // Keep the actual keyed document in its stage while the other playback
   // mode boots. A paused story may have no compatible photo at this zoom.
+  const changePlayback = useCallback(
+    (next: boolean) => {
+      if (next === live) return;
+      const outgoing =
+        ready && iframeElement?.contentDocument?.URL === src
+          ? { key, src, size, height: bodyHeight }
+          : refresh.previous?.playbackTarget === src
+            ? refresh.previous
+            : undefined;
+      if (itemId && outgoing) {
+        // A second click before readiness supersedes the pending boot.
+        // Never give the incoming iframe the outgoing node's key.
+        const playbackTarget = storyFrameUrl(storyId, { live: next, base: document.baseURI, viewport, globals });
+        setRefresh(({ serial }) => ({ serial: serial + 1, previous: { ...outgoing, playbackTarget } }));
+      }
+      playback(next);
+    },
+    [
+      live,
+      ready,
+      iframeElement,
+      src,
+      key,
+      size,
+      bodyHeight,
+      refresh.previous,
+      itemId,
+      storyId,
+      viewport,
+      globals,
+      playback,
+    ],
+  );
+  const previousRequest = useRef({ autoPlay, liveProp });
+  useLayoutEffect(() => {
+    const previous = previousRequest.current;
+    previousRequest.current = { autoPlay, liveProp };
+    if (autoPlay || previous.autoPlay || previous.liveProp !== liveProp)
+      changePlayback(liveProp || (autoPlay && !slot && !requestedTour));
+  }, [autoPlay, liveProp, slot, requestedTour, changePlayback]);
   const toggleLive = (next: boolean) => {
-    if (next === live) return;
-    const outgoing =
-      ready && iframeElement?.contentDocument?.URL === src
-        ? { key, src, size, height: bodyHeight }
-        : refresh.previous?.playbackTarget === src
-          ? refresh.previous
-          : undefined;
-    if (itemId && outgoing) {
-      // A second click before readiness supersedes the pending boot.
-      // Never give the incoming iframe the outgoing node's key.
-      const playbackTarget = storyFrameUrl(storyId, { live: next, base: document.baseURI, viewport, globals });
-      setRefresh(({ serial }) => ({ serial: serial + 1, previous: { ...outgoing, playbackTarget } }));
-    }
-    playback(next);
+    changePlayback(next);
     onLiveChange?.(next);
   };
   const [unconfirmed, setUnconfirmed] = useState(false);
@@ -689,7 +727,8 @@ export function StoryFrame({
   // CSS dimensions can stand in for pixels. Never turn a loose viewport estimate into
   // a rectangle that would promise the wrong size, or cover a usable foreground layer.
   const exactHeight = height ?? measured ?? signedGeometry?.height;
-  const placeholder = !!itemId && !live && !ready && !failed && !outgoingFrame && !layer && exactHeight === bodyHeight;
+  const placeholder =
+    !!itemId && (!live || autoLive) && !ready && !failed && !outgoingFrame && !layer && exactHeight === bodyHeight;
   useLayoutEffect(() => {
     if (!near || failed || scroll.current?.size !== size) scroll.current = null;
     if (ready && scroll.current && iframeElement?.contentDocument && iframeElement.src === src) {
@@ -698,12 +737,12 @@ export function StoryFrame({
     }
   }, [size, near, failed, ready, iframeElement, src]);
   useLayoutEffect(() => {
-    if (!iframeElement || (!inspecting && !retiring?.playbackTarget)) return;
+    if (!iframeElement || (!blockInput && !retiring?.playbackTarget)) return;
     iframeElement.inert = true;
     return () => {
       iframeElement.inert = false;
     };
-  }, [iframeElement, inspecting, retiring?.playbackTarget]);
+  }, [iframeElement, blockInput, retiring?.playbackTarget]);
   // Inspection cleanup can make the old document interactive again.
   useLayoutEffect(() => {
     rootRef.current?.querySelector('[data-story-frame-retained]')?.setAttribute('inert', '');
@@ -732,6 +771,7 @@ export function StoryFrame({
         retaining={!!resizing}
         note={note}
         live={live}
+        autoLive={autoLive}
         inspecting={inspecting}
         status={status}
         onLiveChange={toggleLive}
@@ -755,6 +795,8 @@ export function StoryFrame({
           status,
           still: !!overview && !cover,
           renderKey: cover ? undefined : renderKey,
+          live,
+          guided: touring || keep,
         })}
       >
         {[
@@ -840,7 +882,7 @@ export function StoryFrame({
                   ? { visibility: 'visible', pointerEvents: 'none' }
                   : undefined
             }
-            tabIndex={live && ready && !inspecting ? undefined : -1}
+            tabIndex={live && ready && !blockInput ? 0 : -1}
           />
         )}
       </StoryFrameView>
