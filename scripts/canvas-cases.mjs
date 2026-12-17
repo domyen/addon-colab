@@ -59,4 +59,7 @@ cases.push(
     args: ['fixed', '990', '0.94', 'dark', '--generated', 'high-returns'],
   },
 );
-cases.push({ id: 'KEY-03-CHROME', name: 'check-collection-manager-chrome.mjs' });
+cases.push(
+  { id: 'KEY-03-CHROME', name: 'check-collection-manager-chrome.mjs' },
+  { id: 'KEY-04-MANAGER-FOCUS', name: 'check-collection-shortcut-focus.mjs' },
+);

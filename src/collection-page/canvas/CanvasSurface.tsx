@@ -126,6 +126,8 @@ interface CanvasSurfaceProps {
 
 /** The floating controls' marker: nothing on them pans the canvas. */
 const CONTROLS = '[data-colab-canvas-controls]';
+/** Elements that Space activates, so a Space press on one is left to it while it has the keyboard. */
+const CONTROL = 'button, [role="button"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"]';
 
 const Root = styled.div(({ theme }) => ({
   position: 'relative',
@@ -698,7 +700,7 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
       // Preserve keyboard activation unless the pointer moved onto the canvas.
       if (
         (event.key === ' ' || target.ownerDocument !== document) &&
-        target.closest('button, [role="button"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"]') &&
+        target.closest(CONTROL) &&
         !(target === pointerControl && root.matches(':hover') && !target.matches(':hover'))
       )
         return;
@@ -726,13 +728,11 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
       event.stopPropagation();
       sync();
     };
+    // A click in Storybook's sidebar leaves a row focused, and a click on empty canvas never moves focus
+    // (the background press is cancelled). So with the pointer over the canvas, the manager's keys are the
+    // canvas's too (#76); `key` still leaves typing, menus and keyboard-activated controls alone.
     const managerKey = (event: KeyboardEvent) => {
-      if (
-        event.type === 'keyup' ||
-        ((event.target === manager?.document.body || event.target === manager?.document.documentElement) &&
-          root.matches(':hover'))
-      )
-        key(event);
+      if (event.type === 'keyup' || event.key === 'Tab' || root.matches(':hover')) key(event);
     };
     canvasInputs.set(root, {
       key,
@@ -756,6 +756,13 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
     document.addEventListener('keyup', key, { ...options, capture: true });
     window.addEventListener('blur', blur, options);
     document.addEventListener('visibilitychange', blur, options);
+    manager?.addEventListener(
+      'pointerdown',
+      (event) => {
+        pointerControl = (event.target as Element).closest?.(CONTROL) ?? null;
+      },
+      { ...options, capture: true },
+    );
     manager?.addEventListener('keydown', managerKey, { ...options, capture: true });
     manager?.addEventListener('keyup', managerKey, { ...options, capture: true });
     manager?.addEventListener('blur', blur, options);
