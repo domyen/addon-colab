@@ -245,7 +245,7 @@ Click a thread, or a pin on the page, to open the conversation: every message wi
 
 ### Keyboard shortcuts
 
-Press <kbd>⌥</kbd>/<kbd>Alt</kbd>+<kbd>.</kbd> to hide Storybook's toolbar, sidebar, and addon panel. Press it again to restore their prior visibility and sizes. This also works on a collection page, without hiding the collection's own controls.
+Press <kbd>⌥</kbd>/<kbd>Alt</kbd>+<kbd>.</kbd> to hide Storybook's toolbar, sidebar, and addon panel. Press it again to restore their prior visibility and sizes. On collection pages it also hides the collection toolbar, floating zoom controls, and comment sidebar, leaving the canvas and its story state intact.
 
 On a collection page:
 

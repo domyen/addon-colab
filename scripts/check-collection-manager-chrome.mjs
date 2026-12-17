@@ -1,6 +1,7 @@
 // The same Option+Period shortcut works in the manager, a normal Storybook preview and a nested
 // CoLab story. It restores the layout that actually preceded it rather than an all-visible preset.
-import { COLLECTION_URL, SB, check, done, launch, waitForCollection, writeCollection } from './collection-lib.mjs';
+import { COLLECTION_URL, SB, check, done, launch, readCollection, waitForCollection } from './collection-lib.mjs';
+import { writeCommentCollection } from './comments-lib.mjs';
 
 const STORY_ID = 'checks-look-alikes--moves';
 const FOCUS = '#storybook-preview-region';
@@ -10,9 +11,28 @@ const PANEL = '#storybook-panel-heading';
 const MOBILE = '.sb-bar';
 const PREVIEW = '#storybook-preview-iframe';
 
-await writeCollection({ storyIds: [STORY_ID], view: 'canvas' });
+await writeCommentCollection({
+  items: [{ id: 'item-0', storyId: STORY_ID }],
+  view: 'canvas',
+  threads: [
+    {
+      id: 'example-thread',
+      author: 'agent',
+      body: 'Check the canvas',
+      status: 'open',
+      anchor: { type: 'story', itemId: 'item-0', storyId: STORY_ID, x: 35, y: 65 },
+      createdAt: '2026-12-01T10:00:00.000Z',
+      replies: [],
+    },
+  ],
+});
 const { browser, page, errors } = await launch({ dpr: 1, width: 1440, height: 900 });
 const preview = page.frameLocator(PREVIEW);
+const colabToolbar = preview.locator('[data-colab-collection-toolbar]');
+const colabZoom = preview.locator('[data-colab-canvas-zoom]');
+const canvas = preview.locator('[data-colab-canvas]');
+const threadSidebar = preview.locator('[data-colab-thread-sidebar]');
+
 const manager = () =>
   page.evaluate(
     ({ NAV, TOOLBAR, PANEL, MOBILE, PREVIEW }) => {
@@ -176,8 +196,12 @@ try {
   await waitForCollection(page, 1);
   const initial = await manager();
   check(
-    'CoLab starts with native sidebar only; its own tools stay on the canvas',
-    initial.nav && !initial.toolbar && !initial.panel,
+    'CoLab starts with only the native sidebar and its own canvas controls',
+    initial.nav &&
+      !initial.toolbar &&
+      !initial.panel &&
+      (await colabToolbar.isVisible()) &&
+      (await colabZoom.isVisible()),
     initial,
   );
 
@@ -185,16 +209,96 @@ try {
   const inner = preview.frameLocator('[data-colab-item="item-0"] iframe[data-story-frame-iframe]');
   const live = inner.locator('button.go');
   await live.waitFor();
+  const liveTextbox = inner.locator('input').first();
+  await liveTextbox.fill('Live state');
   await live.focus();
   await live.press('Alt+Period');
   await idle();
   check('the shortcut reaches the manager from a focused live CoLab iframe', hidden(await manager()), await manager());
+  check(
+    'canvas-only mode hides both CoLab control bars while retaining the canvas',
+    !(await colabToolbar.isVisible()) && !(await colabZoom.isVisible()) && (await canvas.isVisible()),
+  );
+  check(
+    'the Live iframe was not remounted and still has keyboard focus',
+    (await liveTextbox.inputValue()) === 'Live state' &&
+      (await live.evaluate((el) => el.ownerDocument.activeElement === el)),
+  );
+  await liveTextbox.fill('Still interactive');
+  await live.focus();
   await live.press('Alt+Period');
   await idle();
   check(
     'CoLab restores the native sidebar without showing the suppressed toolbar or addon panel',
     (await manager()).nav && !(await manager()).toolbar && !(await manager()).panel,
     await manager(),
+  );
+
+  check(
+    'both CoLab control bars are restored and the story keeps its edits',
+    (await colabToolbar.isVisible()) &&
+      (await colabZoom.isVisible()) &&
+      (await liveTextbox.inputValue()) === 'Still interactive',
+  );
+
+  const toggleComments = colabToolbar.locator('[data-colab-comments-toggle]');
+  await toggleComments.click();
+  await threadSidebar.locator('[data-colab-thread-row="example-thread"]').click();
+  const reply = threadSidebar.locator('[data-colab-composer="reply"]');
+  await reply.fill('Unsaved reply');
+  const before = readCollection();
+  await toggleComments.focus();
+  await toggleComments.press('Alt+Period');
+  await idle();
+  check(
+    'canvas-only mode hides an open comment sidebar without closing the comment mode',
+    !(await threadSidebar.isVisible()) && (await preview.locator('[data-colab-comment-mode]').count()) === 1,
+  );
+  check(
+    'focus in the hidden toolbar moves to the canvas',
+    await canvas.evaluate((el) => el.ownerDocument.activeElement === el),
+  );
+  await canvas.press('Alt+Period');
+  await idle();
+  check(
+    'restoring shows the same thread and unsent draft',
+    (await threadSidebar.isVisible()) &&
+      (await reply.inputValue()) === 'Unsaved reply' &&
+      JSON.stringify(readCollection()) === JSON.stringify(before),
+  );
+  check(
+    'restoring returns focus to the toolbar control when it has not moved elsewhere',
+    await toggleComments.evaluate((el) => el.ownerDocument.activeElement === el),
+  );
+  await toggleComments.click();
+
+  await canvas.focus();
+  await canvas.press('Alt+Period');
+  await idle();
+  await shot('colab-canvas-only');
+  const plane = canvas.locator('[data-view="canvas"]');
+  const matrix = () => plane.evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).toJSON());
+  const camera = await matrix();
+  await canvas.press('ArrowRight');
+  await idle();
+  check('canvas keyboard pan still works without the floating controls', (await matrix()).m41 < camera.m41);
+  await canvas.press('0');
+  await idle();
+  check('canvas keyboard zoom still works without the floating controls', Math.abs((await matrix()).m11 - 1) < 0.001);
+  await page.reload();
+  await waitForCollection(page, 1);
+  check(
+    'collection reload keeps canvas-only mode',
+    hidden(await manager()) &&
+      !(await colabToolbar.isVisible()) &&
+      !(await colabZoom.isVisible()) &&
+      (await canvas.isVisible()),
+  );
+  await canvas.press('Alt+Period');
+  await idle();
+  check(
+    'after a collection reload the shortcut restores both collection control bars',
+    (await colabToolbar.isVisible()) && (await colabZoom.isVisible()),
   );
 
   await page.setViewportSize({ width: 480, height: 820 });

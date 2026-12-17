@@ -64,6 +64,7 @@ import { EmptyTabContent } from 'storybook/internal/components';
 import { DragIcon } from '@storybook/icons';
 import { styled, useTheme } from 'storybook/theming/emotion';
 
+import { CHROME_HIDDEN_ATTRIBUTE, COLLECTION_CHROME } from '../../chrome-shortcut';
 import { STORY_DRAG_EVENT, STORY_DRAG_TYPE } from '../../constants';
 import {
   DEFAULT_VIEWPORT_OPTIONS,
@@ -195,6 +196,8 @@ const Page = styled.div({
   inset: 0,
   display: 'flex',
   flexDirection: 'column',
+  // Keep menus, drafts and story documents mounted. The mode only removes presentation controls.
+  ['[' + CHROME_HIDDEN_ATTRIBUTE + '] & :is(' + COLLECTION_CHROME + ')']: { display: 'none' },
 });
 
 /** Anchor the loading line to the toolbar, independently of the canvas or sidebar. */

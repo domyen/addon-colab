@@ -15,7 +15,7 @@ import { BackToCollectionTool } from './manager/BackToCollectionTool';
 import { CollectionDialogHost, CollectionTool } from './manager/CollectionTool';
 import { registerAddStories } from './manager/add-stories';
 import { trackBrokenCollections } from './manager/broken-status';
-import { isStorybookChromeHidden, StorybookChromeShortcut } from './manager/chrome';
+import { installManagerChrome, isStorybookChromeHidden, StorybookChromeShortcut } from './manager/chrome';
 import { holdStorybookZoomOnCollections, installCollectionLayout } from './manager/layout';
 import { installFrameSelection } from './manager/frame-selection';
 import { leaveCollection, leaveRemovedCollection } from './manager/navigation';
@@ -52,6 +52,7 @@ installCollectionIcons();
 
 addons.register(ADDON_ID, (api) => {
   const channel = addons.getChannel();
+  installManagerChrome(channel);
   // The preview receives the selection asynchronously. If the user changes
   // their mind during a handoff, veto the abandoned reveal before the next
   // paint. Storybook still owns navigation, history and the actual mount.
