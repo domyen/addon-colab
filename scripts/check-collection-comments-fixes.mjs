@@ -580,7 +580,12 @@ try {
       const hit = doc.elementFromPoint(r.left + r.width / 2, r.top + Math.min(20, r.height / 2));
       const filter = (name) => doc.querySelector(`[data-colab-thread-filter="${name}"]`);
       return {
-        inert: [...doc.querySelectorAll('[inert]')].map((element) => element.tagName),
+        inert: [...doc.querySelectorAll('[inert]:not(iframe[data-story-frame-iframe])')].map(
+          (element) => element.tagName,
+        ),
+        previewInputBlocked: [...doc.querySelectorAll('iframe[data-story-frame-iframe]')].every(
+          (iframe) => iframe.inert && iframe.tabIndex < 0,
+        ),
         hidden: !!doc.querySelector('[data-colab-thread-sidebar]')?.closest('[aria-hidden="true"]'),
         listTakesPointer: !!hit && list.contains(hit),
         allPressed:
@@ -593,8 +598,12 @@ try {
     });
   const whileOpen = await sidebarState();
   check(
-    'with the composer open, nothing on the page is inert and the sidebar list takes the pointer',
-    whileOpen.composer === 'Keep me' && whileOpen.inert.length === 0 && !whileOpen.hidden && whileOpen.listTakesPointer,
+    'only the stories yield input to Comments; the open composer and sidebar still take the pointer',
+    whileOpen.composer === 'Keep me' &&
+      whileOpen.inert.length === 0 &&
+      whileOpen.previewInputBlocked &&
+      !whileOpen.hidden &&
+      whileOpen.listTakesPointer,
     whileOpen,
   );
   await preview.locator('[data-colab-thread-filter="all"]').click({ timeout: 3000 });
