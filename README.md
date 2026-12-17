@@ -31,9 +31,9 @@ Each collection is a JSON file in your repository, so collections can be committ
      <img src="https://raw.githubusercontent.com/winkerVSbecks/addon-colab/main/assets/screenshots/canvas.png" alt="The Button story being dragged by its title bar on the canvas: it has snapped into line with the Header story above it, and guide lines run along their shared left and right edges and centres." width="800">
    </picture>
 
-3. **Interact with a story.** Stories are paused when they load (animations stopped, no hot reload), so a collection of many stories stays quiet. Press **Live** in a story's header to make it live: click its buttons, type in its inputs, and see code changes hot-reload.
+3. **Interact with a story.** Visible stories become interactive when the canvas settles, without a **Live** click. While they load or while you pan or zoom, the canvas keeps the verified preview or last painted content where available.
 
-4. **Comment.** Double-click what you want to comment on in a paused preview. A comment box opens there and the story stays paused. Write your comment and press **Comment** to post. You are now inspecting that story: click another element to comment on it too, or press <kbd>Esc</kbd> to stop. See [Comments and threads](#comments-and-threads).
+4. **Comment.** Turn on **Comments** (or press <kbd>C</kbd>) to see pins and start a thread. Turn it off to interact with the story again. See [Comments and threads](#comments-and-threads).
 
    <picture>
      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/winkerVSbecks/addon-colab/main/assets/screenshots/commenting-dark.png">
@@ -154,7 +154,7 @@ addons: [{ name: 'storybook-addon-colab', options: { publishCollections: false }
 - **Open a story** in Storybook by double-clicking its title or with its **Open** button. Storybook's toolbar then shows **Back to <collection>**, which returns to the canvas with that story selected.
 - **Order.** A collection's stories have an order: at first, the order they were added in. The canvas lays out stories you haven't placed in that order. **Arrange** lays every story out in its current reading order on the canvas (top to bottom, then left to right) and saves that as the new order, so tabbing through the stories and grouping threads by story follow it. An agent can change the order too (`reorder_stories`).
 - **Notes.** A story can have a short note (what to look at), shown under its header. Notes are set by an agent (`set_story_note`) or in the file; the page doesn't edit them yet.
-- **Paused and Live.** Stories load paused: Storybook's `freeze=finished` mode, with animations stopped and no hot reload. Paused stops JavaScript animations too (animation frames, timers, video and SVG animations), including loops started by libraries your `.storybook/preview` imports. Work in Web Workers keeps running. A paused story doesn't respond to presses or typing, and its scripts don't see the pointer (CSS hover styles still show), but tools that pick an element on the page (devtools' inspector, an AI app's commenting tool) can still pick its elements. Press **Live** to reload that story with interaction, play functions and hot reloading enabled. Press **Pause** to freeze it again. Playback resets when you reload the collection.
+- **Auto, Pause and Live.** Visible stories become interactive as they finish loading on the settled canvas. Auto does not run authored Storybook play functions, but real pointer and keyboard input and hot updates work. **Pause** freezes the story and disables input and hot updates. **Live** explicitly resumes playback and runs the story’s authored play function. A deliberate **Pause** or **Live** choice is held in this browser tab, including after reload.
 - **Loading.** Each story renders in its own iframe, like on its own Storybook page. Only stories near the visible part of the canvas are loaded (a few at a time); stories far away are unloaded and keep their size.
 - **Zoom.** The canvas has its own zoom (see [The canvas](#the-canvas)). Storybook's zoom is set to 100% when a collection opens and stays there, so there is only one zoom. Pins and highlights stay on their elements at any zoom, and the thread sidebar keeps its size.
 - A story whose file was deleted or renamed shows **This story no longer exists** with a **Remove** button, and comes back by itself when the file returns. A story that fails to load shows the error and a **Retry** button.
@@ -220,7 +220,7 @@ A thread is a conversation pinned to one of three places:
 
 ### Adding a comment
 
-1. Pins are visible by default. Double-click a paused preview to inspect just that story: the composer opens on what you double-clicked, and the story stays paused. Or press <kbd>I</kbd> on its title to make it live and inspect it, while clicks still pick elements. Press <kbd>Esc</kbd> after closing the composer to exit inspection; the story stays paused or live, as it was. For collection-wide commenting, turn on **Comments** or press <kbd>C</kbd> to open the sidebar.
+1. Pins are hidden by default. Turn on **Comments** or press <kbd>C</kbd> to see pins, pick a point or element and read threads in the sidebar. Press <kbd>I</kbd> on a story title to inspect just that story. Press <kbd>Esc</kbd> after closing the composer to exit inspection.
 2. Point at what you want to comment on. The highlight shows what a click would pick, with a label such as `button “Sign up”`. Interactive elements win over what is inside them: pointing at a button's icon picks the button. Hold <kbd>Alt</kbd>/<kbd>⌥</kbd> to pick the exact element under the pointer instead.
 3. Click. A new pin marks the spot and a box opens beside it. Write your comment and press **Comment** or <kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>Enter</kbd>. **Cancel** throws the draft away.
 
@@ -230,7 +230,7 @@ A thread is a conversation pinned to one of three places:
 
 4. To comment on a whole story, click its empty area, or press <kbd>Tab</kbd> until the story is focused and press <kbd>Enter</kbd> or <kbd>Space</kbd>.
 
-Press <kbd>C</kbd>, or <kbd>Esc</kbd> once no thread is open, to turn Comments off: comment mode ends and the sidebar closes. Outside comment mode, pins stay visible and clicking one opens its thread and turns Comments on. On a live story, clicks go through the pins to the story, so it works as usual; open those threads from the sidebar, or from their pins in comment mode.
+Press <kbd>C</kbd>, or <kbd>Esc</kbd> once no thread is open, to turn Comments off. Pins and the sidebar hide, and the same live story gets pointer and keyboard input again. Unsent drafts are still there when you turn Comments back on.
 
 ### The thread sidebar
 
@@ -494,7 +494,7 @@ Two independent options are available in local development on `--host 127.0.0.1`
 
 ### Park Live stories
 
-Use `COLAB_PARK_LIVE=1` to retain edited Live documents and drafts when changing collections. Hidden Live frames suspend function timers, animation frames, running document animations and playing file media. Returning resumes pending timers with their remaining delay. Closing Live when done frees capacity. Each retained Live document costs memory. This does not stop workers, network activity, string timers or asynchronous tasks that run outside those APIs.
+Use `COLAB_PARK_LIVE=1` to retain edited Live documents and drafts when changing collections. Hidden Live frames suspend function timers, animation frames, running document animations and playing file media. Returning resumes pending timers with their remaining delay. The same option quiets only passive, already painted Auto previews during a camera gesture; those documents keep their pixels and resume at settlement or when you interact with them. Focused, inspected, selected, draft-bearing and explicitly Live stories aren’t suspended by camera motion. Closing explicit Live when done frees capacity. Each retained Live document costs memory. This does not stop workers, network activity, string timers or asynchronous tasks that run outside those APIs.
 
 ### Image overviews for public fixtures
 
@@ -512,15 +512,20 @@ const overview = publicOverviews({
   dpr: 1,
   motion: false,
   scheme: 'light',
-  frames: [{
-    storyId: 'example-button--primary',
-    width: 400,
-    height: 200,
-    viewport: '400-100pct',
-    revision: 'v1',
-    dependencies: ['src/stories/Button.stories.ts', 'src/stories/Button.tsx', 'src/stories/button.css'],
-    levels: [{ zoom: 0.25, dx: 0, dy: 0 }, { zoom: 0.5, dx: 0, dy: 0 }],
-  }],
+  frames: [
+    {
+      storyId: 'example-button--primary',
+      width: 400,
+      height: 200,
+      viewport: '400-100pct',
+      revision: 'v1',
+      dependencies: ['src/stories/Button.stories.ts', 'src/stories/Button.tsx', 'src/stories/button.css'],
+      levels: [
+        { zoom: 0.25, dx: 0, dy: 0 },
+        { zoom: 0.5, dx: 0, dy: 0 },
+      ],
+    },
+  ],
 });
 
 // Use this entry in addons.
