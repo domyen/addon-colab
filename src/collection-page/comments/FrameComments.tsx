@@ -6,24 +6,23 @@
  *   pressing starts a thread on that element, or on the story as a whole where there is none
  *   (Alt: the exact element, not the button or link it is in). The wheel scrolls the nearest box
  *   under the pointer that can scroll that way (an inner list), else the story, else the page;
- * - one pin per open thread on this frame, at its element's top-right corner (or where the story
- *   was pressed), kept up to date as the story renders, scrolls, resizes, reloads or hot-reloads,
+ * - one pin per open thread on this frame, at the picked point (legacy selectors use a corner),
+ *   kept up to date as the story renders, scrolls, resizes, reloads or hot-reloads,
  *   and as the frame is scaled, resized or switched to another view. A pin whose element is gone is
- *   shown dashed in the corner (detached); one whose element is scrolled out of the frame, or out
+ *   shown dashed at its fallback point (detached); one whose element is scrolled out of the frame, or out
  *   of a scrolling box inside the story, sits at the nearest edge of what hides it, dimmed. On a
  *   live story outside comment mode, pins let presses through to the story under them;
  * - the composer for a new thread, in a non-modal popover next to its pin (`NonModalPopover`), so the
  *   sidebar and the rest of the page stay usable while it is open. Pressing a thread's pin opens
  *   the thread in the sidebar (`ThreadSidebar`); the open thread's pin is marked. When the sidebar
  *   or J/K asks for it (`reveal`) the frame scrolls its element into
- *   view inside the story, and the pin is focused (`data-colab-pin-focused`) and flashes. A thread on
+ *   view inside the story, and the pin is focused (`data-colab-pin-focused`) with its element highlighted. A thread on
  *   the story as a whole is not marked: the story itself is what is shown.
- * Pins appear once the story has rendered; an unloaded frame shows its count in its header
- * (`ThreadCount`).
+ * A stored story point can be drawn before a frame renders its document.
  */
 import React, { memo, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 
-import { CommentIcon, UserIcon } from '@storybook/icons';
+import { CommentIcon } from '@storybook/icons';
 import { keyframes, styled } from 'storybook/theming/emotion';
 
 import { describeTarget, stackIndexes } from './comment-pins';
@@ -37,6 +36,7 @@ import {
   type Rect,
   STACK_STEP,
   clipPinPoint,
+  elementOffset,
   elementPinPoint,
   pageToStory,
   pinBox,
@@ -62,7 +62,8 @@ import {
   wheelScroller,
 } from './story-dom';
 import { type CloseReason, NonModalPopover } from './NonModalPopover';
-import { AuthorIcon, Composer, ComposerCard, Muted, authorLabel } from './thread-ui';
+import { Avatar } from './ThreadRow';
+import { Composer, ComposerCard, Muted, authorLabel } from './thread-ui';
 import { type Draft, type ThreadState, isTyping } from './use-threads';
 
 /** What frames call back with; one stable object (a ref), so frames only re-render for their own threads. */
@@ -83,6 +84,7 @@ export type FrameCommentActions = Pick<
   revealed: (n: number, target?: { pin: Rect; element: Rect }) => void;
   /** A pin was pressed: open its thread (in the sidebar). */
   openThread: (threadId: string) => void;
+  setThreadPin?: (pin: HTMLButtonElement | null) => void;
   pressPreview?: (id: string, toggle: boolean, inspect: boolean, frozen?: boolean) => void;
   exitInspection?: () => void;
 };
@@ -123,6 +125,9 @@ interface ShownPin {
   left: number;
   top: number;
   state: PinState;
+  rect?: Rect;
+  below?: boolean;
+  offset?: { width: number; height: number; stack: number };
   /** A detached selector-only pin whose selector matches this many elements (so it is on none). */
   matches?: number;
 }
@@ -140,6 +145,9 @@ const pulse = keyframes({
 const Layer = styled.div({
   position: 'absolute',
   inset: 0,
+  // A rotated button's bounding box can extend past an edge. Keep focusing it
+  // from scrolling the frame body and taking the entire story with it.
+  overflow: 'clip',
   // Keep the layer out of its own stacking context. Only the marker
   // should outrank an edge resize handle, never the full comment surface.
   pointerEvents: 'none',
@@ -198,59 +206,85 @@ const HighlightLabel = styled.span(({ theme }) => ({
   '[data-label-inside] > &': { bottom: 'auto', top: 0, marginBottom: 0, borderRadius: '0 0 3px 0' },
 }));
 
-const PinButton = styled.button(({ theme }) => ({
-  zIndex: 4,
+// Rotate the head inward around the tip at a frame edge. Keep it upright on zoom
+// without reading layout again or relaying canvas movement through React.
+function pickedStyle({ left, top, offset }: ShownPin) {
+  if (!offset) return;
+  const { width, height, stack } = offset;
+  // Keep the 20px head inside the frame. Its center sits 14px from the tip.
+  // Use the smallest tilt that leaves a 10px radius on both axes. CSS tracks
+  // camera movement, including when a short story needs a sideways marker.
+  const scale = `min(var(--colab-unzoom, 1), ${height / 20}, ${width / 20})`;
+  const flip = top < height / 2 ? `clamp(0, (24 * var(--pin-scale) - ${top}) * 64, 1)` : '0';
+  const side = left < width / 2 ? 1 : -1;
+  const vertical = `acos(clamp(0, (${Math.max(top, height - top)} / var(--pin-scale) - 10) / 14, 1))`;
+  const horizontal = `asin(clamp(0, (10 - ${Math.min(left, width - left)} / var(--pin-scale)) / 14, 1))`;
+  // Coincident targets fan out around the same tip.
+  const fan = stack ? (stack % 2 ? 1 : -1) * Math.min(70, Math.ceil(stack / 2) * 35) : 0;
+  return {
+    left: -10,
+    top: -24,
+    '--pin-scale': scale,
+    '--pin-angle': `calc(${flip} * 180deg + ${side} * (1 - ${flip} * 2) * max(${vertical}, ${horizontal}) + ${fan}deg)`,
+    transform: `translate(${left}px,${top}px) scale(var(--pin-scale)) rotate(var(--pin-angle))`,
+  } as React.CSSProperties;
+}
+
+function PinShape() {
+  return (
+    <svg width="20" height="24" viewBox="0 0 20 24" aria-hidden>
+      <path d="M10 23.3 3.3 16.7a9.5 9.5 0 1 1 13.4 0Z" />
+    </svg>
+  );
+}
+const Marker = styled.button({
   position: 'absolute',
-  boxSizing: 'border-box',
-  width: PIN_SIZE,
-  height: PIN_SIZE,
+  pointerEvents: 'auto',
+  zIndex: 4,
+  width: 20,
+  height: 24,
   padding: 0,
   margin: 0,
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  // A speech bubble whose bottom-left corner is the anchored point.
-  borderRadius: '50% 50% 50% 2px',
-  border: `2px solid ${theme.background.content}`,
-  boxShadow: '0 1px 4px rgba(0, 0, 0, 0.25)',
+  border: 0,
+  background: 'transparent',
   cursor: 'pointer',
-  pointerEvents: 'auto',
-  color: theme.color.lightest,
-  background: theme.color.secondary,
-  fontFamily: theme.typography.fonts.base,
-  '&[data-author="agent"]': { background: theme.color.purple },
-  '&[data-state="detached"]': { borderStyle: 'dashed', borderColor: theme.color.warning },
-  '&[data-state="hidden"]': { opacity: 0.55 },
-  '&[data-open]': { outline: `2px solid ${theme.color.secondary}`, outlineOffset: 2, zIndex: 5 },
-  '&[data-colab-tour-active]': {
-    outline: '4px solid #087bea',
-    outlineOffset: '4px',
-    boxShadow: '0 0 0 14px #087bea3d',
+  color: '#5c6570',
+  transformOrigin: '10px 24px',
+  transform: 'scale(var(--colab-unzoom, 1))',
+  '& > span': {
+    position: 'absolute',
+    left: 2,
+    top: 2,
+    transition: 'translate 120ms',
+    transform: 'rotate(calc(-1 * var(--pin-angle,0deg)))',
   },
-  '&[data-colab-pin-focused]': { boxShadow: `0 0 0 6px ${theme.color.secondary}40, 0 1px 4px rgba(0, 0, 0, 0.25)` },
-  '&[data-flash]': { animation: `${pulse} 0.6s ease-out 2` },
-  '@media (prefers-reduced-motion: reduce)': { '&[data-flash]': { animation: 'none' } },
-  '&:focus-visible': { outline: `2px solid ${theme.color.secondary}`, outlineOffset: 2 },
-  '& svg': { width: 14, height: 14, display: 'block' },
-}));
-
-const ReplyCount = styled.span(({ theme }) => ({
-  position: 'absolute',
-  top: -6,
-  right: -6,
-  minWidth: 16,
-  height: 16,
-  padding: '0 4px',
-  boxSizing: 'border-box',
-  borderRadius: 8,
-  fontSize: 10,
-  lineHeight: '16px',
-  fontWeight: 700,
-  textAlign: 'center',
-  color: theme.color.defaultText,
-  background: theme.background.content,
-  boxShadow: `0 0 0 1px ${theme.appBorderColor}`,
-}));
+  '& > svg': {
+    position: 'absolute',
+    inset: 0,
+    fill: 'white',
+    stroke: 'currentColor',
+    filter: 'drop-shadow(0 1px 1.5px #0002)',
+    overflow: 'visible',
+    transformOrigin: '10px 24px',
+    transition: 'scale 120ms, fill 120ms, stroke 120ms',
+  },
+  '&:hover, &:focus-visible, &[data-open]': {
+    zIndex: 5,
+    '& > svg': { scale: '1 1.08' },
+    '& > span': { translate: '0 -1px' },
+  },
+  '&:focus-visible': { outline: 'none', '& > svg': { stroke: '#0069e0', strokeWidth: 2 } },
+  '&[data-open] > svg': { fill: '#0069e0', stroke: '#0069e0' },
+  '&[data-colab-draft-pin] > svg': { fill: '#0069e0', stroke: 'white' },
+  '&[data-flash]': { borderRadius: '50%', animation: `${pulse} 0.6s ease-out 2` },
+  '&[data-state="hidden"]': { opacity: 0.55 },
+  '&[data-state="detached"] > svg': { strokeDasharray: '3 2' },
+  '&[data-colab-tour-active]': { outline: '4px solid #087bea', outlineOffset: 4 },
+  '@media (prefers-reduced-motion: reduce)': {
+    '& > *': { transition: 'none' },
+    '&[data-flash]': { animation: 'none' },
+  },
+});
 
 const CountBadge = styled.span(({ theme }) => ({
   display: 'inline-flex',
@@ -398,6 +432,7 @@ function useStoryKeys(iframe: HTMLIFrameElement | null, actions: FrameCommentsPr
 
 interface Placement {
   point: Point;
+  exact?: boolean;
   /** `hidden`: the element is scrolled out of a box inside the story; the point is on that box's edge. */
   state: PinState;
   /** The element an element anchor resolved to. */
@@ -415,6 +450,7 @@ function placeAnchor(anchor: Draft['anchor'], iframe: HTMLIFrameElement | null, 
   const measure: FrameMeasure = measureFrame(iframe, layer);
   if (anchor.type === 'story') {
     return {
+      exact: anchor.x !== undefined,
       point: storyPinPoint(
         anchor,
         measure.scroll,
@@ -428,15 +464,37 @@ function placeAnchor(anchor: Draft['anchor'], iframe: HTMLIFrameElement | null, 
   }
   const resolved = resolveTarget(storyRoot(doc)!, anchor.target);
   const match = targetMatch(resolved);
-  if (resolved.kind === 'detached') return { point: { x: 0, y: PIN_SIZE }, state: 'detached', match };
+  const detached = (): Placement => ({
+    state: 'detached',
+    match,
+    exact: !!anchor.point,
+    point: anchor.point
+      ? storyPinPoint(
+          anchor.point,
+          measure.scroll,
+          measure.iframeRect,
+          measure.layerRect,
+          measure.scale,
+          measure.layerScale,
+        )
+      : { x: 0, y: PIN_SIZE },
+  });
+  if (resolved.kind === 'detached') return detached();
   const rect = elementLayerRect(resolved.element, measure);
   // An element that takes no space (display: none) has nowhere to be: its thread is detached.
-  if (rect.width === 0 && rect.height === 0) return { point: { x: 0, y: PIN_SIZE }, state: 'detached', match };
+  if (rect.width === 0 || rect.height === 0) return detached();
   const storyClip = storyClipRect(resolved.element);
   const clip =
     storyClip && storyRectToLayer(storyClip, measure.iframeRect, measure.layerRect, measure.scale, measure.layerScale);
-  const { point, hidden } = clipPinPoint(elementPinPoint(rect), clip);
-  return { point, state: hidden ? 'hidden' : 'attached', element: resolved.element, rect, match };
+  const { point, hidden } = clipPinPoint(elementPinPoint(rect, anchor.point), clip);
+  return {
+    point,
+    exact: !!anchor.point,
+    state: hidden ? 'hidden' : 'attached',
+    element: resolved.element,
+    rect,
+    match,
+  };
 }
 
 function samePins(a: readonly ShownPin[], b: readonly ShownPin[]): boolean {
@@ -448,8 +506,16 @@ function samePins(a: readonly ShownPin[], b: readonly ShownPin[]): boolean {
         pin.id === other.id &&
         pin.state === other.state &&
         pin.matches === other.matches &&
-        Math.abs(pin.left - other.left) < 0.5 &&
-        Math.abs(pin.top - other.top) < 0.5
+        pin.below === other.below &&
+        pin.offset?.width === other.offset?.width &&
+        pin.offset?.height === other.offset?.height &&
+        pin.offset?.stack === other.offset?.stack &&
+        pin.rect?.width === other.rect?.width &&
+        pin.rect?.height === other.rect?.height &&
+        pin.rect?.top === other.rect?.top &&
+        pin.rect?.left === other.rect?.left &&
+        Math.abs(pin.left - other.left) < 0.001 &&
+        Math.abs(pin.top - other.top) < 0.001
       );
     })
   );
@@ -489,10 +555,30 @@ export const FrameComments = memo(function FrameComments({
   const changed = useFrameThrottle(bump);
   const [pins, setPins] = useState<readonly ShownPin[]>([]);
   const [hover, setHover] = useState<HoverBox | null>(null);
+  const [hoveredPin, setHoveredPin] = useState<string | null>(null);
+  const [focusedPin, setFocusedPin] = useState<string | null>(null);
   const [composerOpen, setComposerOpen] = useState(true);
   const ready = status.kind === 'ready' && !!iframe;
   const pending = useRef<ImageDraft | null>(null);
-  const savedOnImage = useRef(new Map<string, ImageDraft>());
+
+  // The store can echo a new thread a frame before the addThread reply.
+  // Keep the draft and its focused composer until confirmation, without
+  // drawing a second marker or fanning the draft away from the pointer.
+  const [posting, setPosting] = useState<{
+    draft: Draft;
+    body: string;
+    existing: Set<string>;
+  } | null>(null);
+  const submit = async (body: string) => {
+    if (!draft || !actions.current) return false;
+    const request = { draft, body: body.trim(), existing: new Set(threads?.map((t) => t.id)) };
+    setPosting(request);
+    try {
+      return await actions.current.submitDraft(body);
+    } finally {
+      setPosting((now) => (now === request ? null : now));
+    }
+  };
 
   const shown = (threads ?? []).filter(
     (thread) => thread.anchor.type !== 'collection' && (thread.status === 'open' || thread.id === openId),
@@ -507,63 +593,71 @@ export const FrameComments = memo(function FrameComments({
     if (!layer || parked) return;
     const size = { width: layer.clientWidth, height: layer.clientHeight };
     const placed: { id: string; placement: Placement }[] = [];
-    // The server has confirmed the point anchor, but the paused document
-    // may still be loading. Only bridge clicks made on this exact render.
-    for (const [id, saved] of savedOnImage.current) {
-      const anchor = shown.find((t) => t.id === id)?.anchor;
+    // While a frozen document is waking, keep the saved story point. Never invent
+    // a DOM match from an image, or rewrite the thread when the real frame arrives.
+    for (const thread of shown) {
+      const anchor = thread.anchor;
+      if (anchor.type === 'collection') continue;
       if (
-        !still ||
-        live ||
-        renderKey !== saved.renderKey ||
-        size.width !== saved.width ||
-        size.height !== saved.height ||
-        anchor?.type !== 'story' ||
-        saved.anchor.type !== 'story' ||
-        anchor.storyId !== storyId ||
-        anchor.itemId !== itemId ||
-        anchor.x !== saved.anchor.x ||
-        anchor.y !== saved.anchor.y
+        posting &&
+        draft &&
+        posting.draft.initialAnchor === draft.initialAnchor &&
+        !posting.existing.has(thread.id) &&
+        thread.body === posting.body &&
+        thread.author === (posting.draft.agent ? 'agent' : 'user')
       ) {
-        savedOnImage.current.delete(id);
+        const picked = posting.draft.anchor;
+        const point = picked.type === 'story' ? picked : picked.point;
+        const echoed = anchor.type === 'story' ? anchor : anchor.point;
+        if (point?.x !== undefined && point.x === echoed?.x && point.y === echoed.y) continue;
+      }
+      const placement = ready && !still ? placeAnchor(anchor, iframe, layer) : null;
+      if (!placement) {
+        const fallback = anchor.type === 'story' ? anchor : anchor.point;
+        const source = anchor.type === 'story' ? anchor.storyId : anchor.target.storyId;
+        if (source === storyId && fallback?.x !== undefined && fallback.y !== undefined)
+          placed.push({
+            id: thread.id,
+            placement: { point: { x: fallback.x, y: fallback.y }, state: 'attached', exact: true },
+          });
         continue;
       }
-      placed.push({
-        id,
-        placement: { state: 'attached', point: { x: saved.point.x * size.width, y: saved.point.y * size.height } },
-      });
-    }
-    if (ready && !still) {
-      for (const thread of shown) {
-        if (thread.anchor.type === 'collection') continue;
-        const placement = placeAnchor(thread.anchor, iframe, layer);
-        if (!placement) continue;
-        placed.push({ id: thread.id, placement });
-        if (placement.match) actions.current?.reportMatch(thread.id, placement.match);
-        // A selector-only target (an agent's) found its element: store what it is, so from now on
-        // it is matched as strictly as a pin made here.
-        if (placement.element && thread.anchor.type === 'element' && isBareTarget(thread.anchor.target)) {
-          const doc = storyDocument(iframe);
-          const root = doc && storyRoot(doc);
-          if (root) actions.current?.fillTarget(thread.id, identityFacts(placement.element, root));
-        }
+      placed.push({ id: thread.id, placement });
+      if (placement.match) actions.current?.reportMatch(thread.id, placement.match);
+      // A selector-only target (an agent's) found its element: store what it is, so from now on
+      // it is matched as strictly as a pin made here.
+      if (placement.element && thread.anchor.type === 'element' && isBareTarget(thread.anchor.target)) {
+        const doc = storyDocument(iframe);
+        const root = doc && storyRoot(doc);
+        if (root) actions.current?.fillTarget(thread.id, identityFacts(placement.element, root));
       }
     }
     if (draft) {
-      const placement: Placement | null = draft.imagePoint
-        ? { point: { x: draft.imagePoint.x * size.width, y: draft.imagePoint.y * size.height }, state: 'attached' }
-        : ready && !still
-          ? placeAnchor(draft.anchor, iframe, layer)
-          : null;
+      const actual = ready && !still ? placeAnchor(draft.anchor, iframe, layer) : null;
+      const placement: Placement | null =
+        actual ??
+        (draft.imagePoint
+          ? {
+              point: { x: draft.imagePoint.x * size.width, y: draft.imagePoint.y * size.height },
+              state: 'attached',
+              exact: true,
+            }
+          : null);
       if (placement) placed.push({ id: DRAFT_PIN, placement });
     }
     const stacks = stackIndexes(placed.map(({ id, placement }) => ({ id, point: placement.point })));
     const next = placed.map(({ id, placement }) => {
       const box = pinBox(placement.point, size, PIN_SIZE, placement.rect);
-      const shift = (stacks.get(id) ?? 0) * STACK_STEP;
+      const stack = stacks.get(id) ?? 0;
+      const exact = placement.exact && !box.hidden && placement.state !== 'hidden';
+      const shift = exact ? 0 : stack * STACK_STEP;
       return {
         id,
-        left: Math.min(box.left + shift, Math.max(0, size.width - PIN_SIZE)),
-        top: box.top,
+        left: placement.point.x + shift,
+        top: !placement.exact && placement.state === 'detached' ? 0 : placement.point.y,
+        offset: exact ? { ...size, stack } : undefined,
+        rect: placement.rect,
+        below: !!placement.rect && Math.abs(box.top - placement.rect.top - placement.rect.height) < 0.01,
         state:
           placement.state === 'detached'
             ? 'detached'
@@ -713,7 +807,11 @@ export const FrameComments = memo(function FrameComments({
       if (!hit) return false;
       const rect = hit.measure.layerRect;
       const draftPoint = { x: (point.x - rect.left) / rect.width, y: (point.y - rect.top) / rect.height };
-      if (!hit.element) {
+      const picked =
+        hit.element &&
+        hit.storyPoint &&
+        elementOffset(hit.storyPoint, hit.measure.scroll, hit.element.getBoundingClientRect());
+      if (!hit.element || !picked) {
         const offset = hit.storyPoint ? storyOffset(hit.storyPoint, hit.measure.scroll) : undefined;
         return act.startDraft({ type: 'story', itemId, storyId, ...offset }, storyName, undefined, draftPoint);
       }
@@ -723,7 +821,7 @@ export const FrameComments = memo(function FrameComments({
         hit.root,
         facts ?? { storyId, title: storyId, importPath: 'unknown' },
       );
-      const anchor = { type: 'element' as const, itemId, target };
+      const anchor = { type: 'element' as const, itemId, target, point: picked };
       const started = act.startDraft(
         anchor,
         `${describeTarget({ html: target.html, ...labelFacts(hit.element) })} in ${storyName}`,
@@ -914,10 +1012,12 @@ export const FrameComments = memo(function FrameComments({
       { x: box.left + point.point.x * box.width, y: box.top + point.point.y * box.height },
       { exact: false },
     );
-    if (!hit?.element) return;
+    if (!hit?.element || !hit.storyPoint) return;
+    const picked = elementOffset(hit.storyPoint, hit.measure.scroll, hit.element.getBoundingClientRect());
+    if (!picked) return;
     const facts = storyFacts(storyId);
     const target = describeElement(hit.element, hit.root, facts ?? { storyId, title: storyId, importPath: 'unknown' });
-    const anchor = { type: 'element' as const, itemId, target };
+    const anchor = { type: 'element' as const, itemId, target, point: picked };
     actions.current?.updateDraftAnchor(point.anchor, anchor);
     if (!facts) {
       void loadStoryFacts(storyId).then((loaded) => {
@@ -1026,7 +1126,10 @@ export const FrameComments = memo(function FrameComments({
   }, [layer, mode, iframe]);
 
   // Only an explicit jump moves the canvas. The pin can move continuously in a live story.
-  const [flash, setFlash] = useState<string | null>(null);
+  const setActivePin = useCallback(
+    (node: HTMLButtonElement | null) => actions.current?.setThreadPin?.(node),
+    [actions],
+  );
   const [focused, setFocused] = useState<string | null>(null);
   useEffect(() => {
     if (focused && focused !== openId) setFocused(null);
@@ -1053,7 +1156,7 @@ export const FrameComments = memo(function FrameComments({
         anchor.type === 'element' && pin.dataset.state === 'attached'
           ? placeAnchor(anchor, iframe, layer)?.element
           : undefined;
-      setFlash(anchor.type === 'story' ? null : openId);
+
       setFocused(anchor.type === 'story' ? null : openId);
       if (!element) return actions.current?.revealed(reveal);
       const measure = measureFrame(iframe, layer);
@@ -1071,11 +1174,6 @@ export const FrameComments = memo(function FrameComments({
     });
     return () => cancelAnimationFrame(frame);
   }, [reveal, openId, layer, ready, placed, anchor, iframe, actions]);
-  useEffect(() => {
-    if (!flash) return;
-    const timer = setTimeout(() => setFlash(null), 1300);
-    return () => clearTimeout(timer);
-  }, [flash]);
 
   const threadById = new Map(shown.map((thread) => [thread.id, thread]));
   const highlightLabelInside = hover ? hover.top < 20 : false;
@@ -1134,12 +1232,15 @@ export const FrameComments = memo(function FrameComments({
         </Highlight>
       )}
       {pins.map((pin) => {
-        const style = { left: pin.left, top: pin.top };
+        const style = pickedStyle(pin) ?? {
+          left: `calc(clamp(10px * var(--colab-unzoom,1), ${pin.left}px - ${pin.below ? 10 : 0}px * var(--colab-unzoom,1), 100% - 10px * var(--colab-unzoom,1)) - 10px)`,
+          top: `calc(clamp(24px * var(--colab-unzoom,1), ${pin.below && pin.rect ? pin.rect.top + pin.rect.height : pin.top}px + ${pin.below ? 24 : 0}px * var(--colab-unzoom,1), 100%) - 24px)`,
+        };
         if (pin.id === DRAFT_PIN) {
           if (!draft) return null;
           return (
             <React.Fragment key={pin.id}>
-              <PinButton
+              <Marker
                 ref={setDraftPin}
                 type="button"
                 aria-label={`New thread on ${draft.label}`}
@@ -1155,8 +1256,8 @@ export const FrameComments = memo(function FrameComments({
                   setComposerOpen((open) => !open);
                 }}
               >
-                <UserIcon aria-hidden />
-              </PinButton>
+                <PinShape />
+              </Marker>
               {composerOpen && draftPin && (
                 <NonModalPopover
                   anchor={draftPin}
@@ -1173,14 +1274,7 @@ export const FrameComments = memo(function FrameComments({
                       initial={draft.text}
                       autoFocus={!draft.agent}
                       onTextChange={(text) => actions.current?.setDraftText(text)}
-                      onSubmit={(body) => {
-                        const saved = pending.current;
-                        return (
-                          actions.current?.submitDraft(body, (thread) => {
-                            if (saved && saved.anchor === draft.anchor) savedOnImage.current.set(thread.id, saved);
-                          }) ?? Promise.resolve(false)
-                        );
-                      }}
+                      onSubmit={submit}
                       onCancel={() => actions.current?.cancelDraft()}
                     />
                   </ComposerCard>
@@ -1192,37 +1286,55 @@ export const FrameComments = memo(function FrameComments({
         const thread = threadById.get(pin.id);
         if (!thread) return null;
         const isOpen = openId === thread.id;
+        const highlight = pin.state === 'attached' && (isOpen || hoveredPin === thread.id || focusedPin === thread.id);
         return (
-          <PinButton
-            key={pin.id}
-            type="button"
-            aria-label={pinLabel(thread, storyName, pin.state, pin.matches)}
-            aria-pressed={isOpen}
-            title={
-              pin.state === 'detached'
-                ? pin.matches
-                  ? `Its selector matches ${pin.matches} elements: shown on its story`
-                  : 'Its element is gone: shown on its story'
-                : pin.state === 'hidden'
-                  ? 'Its element is scrolled out of view'
-                  : undefined
-            }
-            data-colab-pin={thread.id}
-            data-author={thread.author}
-            data-state={pin.state}
-            data-matches={pin.matches}
-            data-open={isOpen ? '' : undefined}
-            data-colab-pin-focused={isOpen && focused === thread.id ? '' : undefined}
-            data-flash={flash === thread.id ? '' : undefined}
-            style={style}
-            onClick={(event) => {
-              event.stopPropagation();
-              actions.current?.openThread(thread.id);
-            }}
-          >
-            <AuthorIcon author={thread.author} />
-            {thread.replies.length > 0 && <ReplyCount aria-hidden>{thread.replies.length}</ReplyCount>}
-          </PinButton>
+          <React.Fragment key={pin.id}>
+            {highlight && pin.rect && (
+              <Highlight
+                data-colab-pin-area={thread.id}
+                style={{
+                  ...pin.rect,
+                  outline: 'calc(1.5px * var(--colab-unzoom,1)) solid #0069e0',
+                  background: 'rgba(0,105,224,.06)',
+                }}
+              />
+            )}
+            <Marker
+              ref={isOpen ? setActivePin : undefined}
+              aria-haspopup="dialog"
+              aria-expanded={isOpen}
+              type="button"
+              aria-label={pinLabel(thread, storyName, pin.state, pin.matches)}
+              aria-pressed={isOpen}
+              title={
+                pin.state === 'detached'
+                  ? pin.matches
+                    ? `Its selector matches ${pin.matches} elements: shown on its story`
+                    : 'Its element is gone: shown on its story'
+                  : pin.state === 'hidden'
+                    ? 'Its element is scrolled out of view'
+                    : undefined
+              }
+              data-colab-pin={thread.id}
+              data-author={thread.author}
+              data-state={pin.state}
+              data-matches={pin.matches}
+              data-open={isOpen ? '' : undefined}
+              data-colab-pin-focused={isOpen && focused === thread.id ? '' : undefined}
+              onMouseEnter={() => setHoveredPin(thread.id)}
+              onMouseLeave={() => setHoveredPin(null)}
+              onFocus={() => setFocusedPin(thread.id)}
+              onBlur={() => setFocusedPin(null)}
+              style={style}
+              onClick={(event) => {
+                event.stopPropagation();
+                actions.current?.openThread(thread.id);
+              }}
+            >
+              <PinShape />
+              <Avatar author={thread.author} />
+            </Marker>
+          </React.Fragment>
         );
       })}
     </Layer>

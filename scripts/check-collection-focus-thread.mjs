@@ -152,8 +152,11 @@ await page.waitForTimeout(1500);
 }
 
 // --- K and J from a zoomed-out canvas ----------------------------------------------------------------
-await preview.locator('[data-colab-zoom="fit"]').click();
+// A pointer press outside the inline thread clears the selection. Keep this a
+// keyboard move so K starts on the selected wide story.
+await preview.locator('[data-colab-zoom="fit"]').press('Enter');
 await page.waitForTimeout(300);
+check('the wide thread is still selected before K', (await row(WIDE.id).getAttribute('aria-expanded')) === 'true');
 {
   const before = await measure(page, 'item-far');
   check('K/J: starts zoomed out', before.zoom < 0.5, before.zoom);
@@ -184,7 +187,6 @@ for (const { id, label } of [
   await preview.locator('[data-colab-zoom="fit"]').click();
   await page.waitForTimeout(300);
   const before = await measure(page);
-  await page.keyboard.press('Escape');
   await row(id).click();
   await page.waitForTimeout(600);
   const after = await measure(page);

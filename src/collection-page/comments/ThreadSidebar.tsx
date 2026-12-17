@@ -1,30 +1,11 @@
-/**
- * The thread sidebar on the right of the collection page: one place to see every thread in the collection,
- * jump to one, and read and reply.
- *
- * - The list: threads grouped by where they are (the collection as a whole, then each story in the
- *   collection's order, then stories no longer in the collection), open before resolved, with filters
- *   (Open, Waiting on me, Resolved, All) and counts on each filter and group. It scrolls on its own.
- *   Pressing a thread jumps to it (`onJump`: the page scrolls its story and pin into view) and
- *   shows its conversation in place of the list; the list keeps its scroll position for Back.
- * - The conversation: every message with its author and time (the agent's set apart), Resolve or
- *   Reopen, and a reply box. The messages scroll between a fixed header and the reply box, so the
- *   reply box is always in view however long the thread is, and a new message scrolls into view.
- *   A reply being written is kept per thread when the conversation closes.
- * - Keys (in the sidebar): Escape closes the conversation, ↑/↓ move between threads in the list. J
- *   and K (next and previous open thread) are the page's (`CollectionPage`). Opening a thread from
- *   its row moves focus to the conversation's messages; Back or Escape returns it to the row.
- *
- * Storybook's toolbar zoom scales the whole collection page; the sidebar undoes it (CSS `zoom`) so it
- * stays the same size on screen and usable at 50% and 200%.
- */
+/** One selected thread, shared by the filtered list, the canvas pin and its non-modal card. */
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import { Badge, Button, ToggleButton } from 'storybook/internal/components';
-import { ChevronLeftIcon, CommentIcon, SidebarAltIcon } from '@storybook/icons';
+import { Button, ToggleButton } from 'storybook/internal/components';
+import { ChevronDownIcon, ChevronUpIcon, CommentIcon, SidebarAltIcon } from '@storybook/icons';
 import { styled } from 'storybook/theming/emotion';
 
-import { describeTarget, timeAgo } from './comment-pins';
+import { describeTarget } from './comment-pins';
 import type { StoryItem, Thread } from '../../collection-file';
 import { storyFrameTitles } from '../frame/StoryFrame';
 import {
@@ -33,19 +14,17 @@ import {
   type ThreadFilter,
   type ThreadGroup,
   filterCounts,
-  lastAuthor,
-  lastMessageAt,
+  matchesFilter,
   openCountLabel,
-  repliesLabel,
   threadGroups,
-  waitingBadge,
-  waitingOnUser,
-  spokenExcerpt,
 } from './thread-list';
-import { AuthorIcon, AuthorName, Composer, Muted, agentText, authorLabel } from './thread-ui';
+import { Muted } from './thread-ui';
+import { ThreadRow } from './ThreadRow';
+import { replyDraftsFor, type ReplyDrafts } from './reply-drafts';
+import { isTyping } from './use-threads';
 
 /** The sidebar's width on screen, in CSS px at Storybook zoom 100%. */
-const THREAD_SIDEBAR_WIDTH = 320;
+const THREAD_SIDEBAR_WIDTH = 360;
 
 export interface ThreadSidebarProps {
   threads: readonly Thread[];
@@ -54,9 +33,12 @@ export interface ThreadSidebarProps {
   openId: string | null;
   /** A thread was picked in the list: open it and bring it into view. */
   onJump: (threadId: string) => void;
-  /** Closes the conversation (back to the list). */
+  pin?: HTMLElement | null;
+  drafts?: ReplyDrafts;
+  navigation?: React.MutableRefObject<((step: 1 | -1) => void) | null>;
+  /** Collapse without leaving the list. */
   onClose: () => void;
-  onReply: (threadId: string, body: string) => Promise<boolean>;
+  onReply: (threadId: string, body: string, replyId?: string) => Promise<boolean>;
   onResolve: (threadId: string) => Promise<boolean> | void;
   onReopen: (threadId: string) => Promise<boolean> | void;
   /** Threads can be read, not answered, resolved or reopened (a static build). */
@@ -75,8 +57,9 @@ const Aside = styled.aside(({ theme }) => ({
   flex: 'none',
   display: 'flex',
   flexDirection: 'column',
+  containerType: 'inline-size',
   minHeight: 0,
-  maxWidth: '50%',
+  maxWidth: 'min(100%, max(260px,50%))',
   boxSizing: 'border-box',
   borderLeft: `1px solid ${theme.appBorderColor}`,
   background: theme.background.content,
@@ -92,6 +75,7 @@ const Head = styled.div(({ theme }) => ({
   alignItems: 'center',
   gap: 6,
   minHeight: 40,
+  '@container (max-width: 302px)': { '& > [data-colab-thread-total]': { display: 'none' } },
   padding: '0 6px 0 12px',
   boxSizing: 'border-box',
   borderBottom: `1px solid ${theme.appBorderColor}`,
@@ -113,6 +97,12 @@ const Filters = styled.div(({ theme }) => ({
   flexWrap: 'wrap',
   gap: 2,
   padding: '6px 8px',
+  '@container (max-width: 320px)': {
+    gap: 0,
+    padding: '4px',
+    '& [role="radio"]': { paddingInline: 5 },
+    '& [role="radio"]:not([aria-checked="true"]) [data-filter-count]': { display: 'none' },
+  },
   borderBottom: `1px solid ${theme.appBorderColor}`,
 }));
 
@@ -128,6 +118,8 @@ const ScrollPane = styled.div({
   flex: '1 1 auto',
   minHeight: 0,
   overflowY: 'auto',
+  scrollPaddingTop: 32,
+  overflowAnchor: 'none',
   overscrollBehavior: 'contain',
   outline: 'none',
 });
@@ -159,46 +151,11 @@ const GroupCount = styled.span(({ theme }) => ({
 // A thread group is a <div role="group">, not a <section>: the collection page shares the preview
 // with the project's CSS, which often styles bare `section` (Storybook's example page.css gives it
 // padding, a max width and #333 text).
-const ThreadList = styled.ul({ listStyle: 'none', margin: 0, padding: '0 6px 6px' });
-
-const ThreadRow = styled.button(({ theme }) => ({
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 2,
-  width: '100%',
-  margin: '2px 0',
-  padding: '8px 8px 8px 10px',
-  boxSizing: 'border-box',
-  border: `1px solid ${theme.appBorderColor}`,
-  borderRadius: theme.appBorderRadius,
-  background: theme.background.content,
-  color: 'inherit',
-  font: 'inherit',
-  textAlign: 'left',
-  cursor: 'pointer',
-  '&:hover': { background: theme.background.hoverable },
-  '&:focus-visible': { outline: `2px solid ${theme.color.secondary}`, outlineOffset: -1 },
-  '&[data-status="resolved"]': { opacity: 0.7 },
-  '&[data-waiting]': { borderLeft: `3px solid ${agentText(theme)}`, paddingLeft: 8 },
-}));
-
-const RowTop = styled.span({ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 });
-
-const Excerpt = styled.span({
-  display: '-webkit-box',
-  WebkitLineClamp: 2,
-  WebkitBoxOrient: 'vertical',
-  overflow: 'hidden',
-  overflowWrap: 'anywhere',
-});
-
-/** The list (filters and threads) or the conversation: fills the sidebar under its header. */
-const Pane = styled.div({
-  flex: '1 1 auto',
-  minHeight: 0,
-  display: 'flex',
-  flexDirection: 'column',
-  '&[hidden]': { display: 'none' },
+const ThreadList = styled.ul({
+  listStyle: 'none',
+  margin: 0,
+  padding: '0 14px 6px',
+  '@container (max-width: 320px)': { paddingInline: 8 },
 });
 
 const Empty = styled.div(({ theme }) => ({
@@ -207,75 +164,6 @@ const Empty = styled.div(({ theme }) => ({
   color: theme.textMutedColor,
   '& strong': { display: 'block', marginBottom: 4, color: theme.color.defaultText },
 }));
-
-const ConversationHead = styled.div(({ theme }) => ({
-  flex: 'none',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 6,
-  padding: '8px 10px 8px 6px',
-  borderBottom: `1px solid ${theme.appBorderColor}`,
-}));
-
-const Line = styled.div({ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 });
-
-const About = styled.div(({ theme }) => ({
-  paddingLeft: 6,
-  fontSize: theme.typography.size.s1,
-  color: theme.textMutedColor,
-  overflowWrap: 'anywhere',
-}));
-
-const Messages = styled.ol({
-  listStyle: 'none',
-  margin: 0,
-  padding: '10px 12px',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 10,
-});
-
-const MessageItem = styled.li(({ theme }) => ({
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 2,
-  padding: '6px 8px',
-  borderRadius: theme.appBorderRadius,
-  borderLeft: '3px solid transparent',
-  '&[data-author="agent"]': {
-    background: theme.base === 'dark' ? 'rgba(201, 162, 242, 0.1)' : 'rgba(111, 44, 172, 0.06)',
-    borderLeftColor: agentText(theme),
-  },
-}));
-
-const Body = styled.p({ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' });
-
-const ReplyBox = styled.div(({ theme }) => ({
-  flex: 'none',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 6,
-  padding: 10,
-  borderTop: `1px solid ${theme.appBorderColor}`,
-  background: theme.background.content,
-  '& textarea': { width: '100%', boxSizing: 'border-box', fontFamily: 'inherit' },
-}));
-
-/** Space kept above a long latest message when it is shown from its start. */
-const LATEST_MESSAGE_MARGIN = 10;
-
-/**
- * Where the messages pane scrolls to show the latest message: the bottom, unless that message is
- * taller than the pane; then its top, so it reads from the start.
- */
-export function latestMessageScroll(pane: HTMLElement, last: HTMLElement): number {
-  const bottom = pane.scrollHeight - pane.clientHeight;
-  // Under the sidebar's CSS zoom, rects are in screen pixels and scrollTop in the pane's own.
-  const paneRect = pane.getBoundingClientRect();
-  const scale = pane.offsetHeight > 0 ? paneRect.height / pane.offsetHeight : 1;
-  const top = (last.getBoundingClientRect().top - paneRect.top) / (scale || 1) + pane.scrollTop;
-  return Math.max(0, Math.min(bottom, top - LATEST_MESSAGE_MARGIN));
-}
 
 /** Storybook's toolbar zoom of the page this runs in: the preview iframe's drawn over its layout width. */
 function useFrameZoom(): number {
@@ -336,11 +224,6 @@ function threadAbout(
   return `${name}${removed}`;
 }
 
-function fullTime(iso: string): string {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
-}
-
 function FilterBar({
   filter,
   counts,
@@ -378,7 +261,9 @@ function FilterBar({
           onClick={() => onChange(option)}
         >
           {FILTER_LABELS[option]}
-          <FilterCount aria-hidden>{counts[option]}</FilterCount>
+          <FilterCount data-filter-count="" aria-hidden>
+            {counts[option]}
+          </FilterCount>
         </ToggleButton>
       ))}
     </Filters>
@@ -391,163 +276,6 @@ const EMPTY_FILTER_TEXT: Record<ThreadFilter, string> = {
   resolved: 'No resolved threads yet.',
   all: 'No threads yet.',
 };
-
-function ThreadRowButton({
-  thread,
-  about,
-  onJump,
-}: {
-  thread: Thread;
-  about: string;
-  onJump: (threadId: string) => void;
-}) {
-  const waiting = waitingOnUser(thread);
-  const badge = waitingBadge(thread);
-  const last = lastAuthor(thread);
-  const replies = thread.replies.length;
-  return (
-    <li>
-      <ThreadRow
-        type="button"
-        data-colab-thread-row={thread.id}
-        data-status={thread.status}
-        data-waiting={waiting ? '' : undefined}
-        aria-label={`${authorLabel(thread.author)}: ${spokenExcerpt(thread.body)}. ${about}. ${replies ? repliesLabel(replies) : 'No replies'}${waiting ? ', waiting on you' : ''}${thread.status === 'resolved' ? ', resolved' : ''}`}
-        onClick={() => onJump(thread.id)}
-      >
-        <RowTop>
-          <AuthorName data-author={thread.author}>
-            <AuthorIcon author={thread.author} />
-            {authorLabel(thread.author)}
-          </AuthorName>
-          <Muted title={fullTime(lastMessageAt(thread))}>{timeAgo(lastMessageAt(thread))}</Muted>
-          <Spacer />
-          {thread.status === 'resolved' && <Badge status="positive">Resolved</Badge>}
-          {badge && <Badge status="neutral">{badge}</Badge>}
-        </RowTop>
-        <Excerpt data-colab-thread-excerpt="">{thread.body}</Excerpt>
-        <RowTop>
-          <Muted title={about}>{about}</Muted>
-          <Spacer />
-          {replies > 0 && (
-            <Muted>
-              {repliesLabel(replies)}
-              {last === 'agent' && !waiting ? ' · agent last' : ''}
-            </Muted>
-          )}
-        </RowTop>
-      </ThreadRow>
-    </li>
-  );
-}
-
-function Conversation({
-  thread,
-  about,
-  initialReply,
-  onReplyTextChange,
-  onBack,
-  onReply,
-  onResolve,
-  onReopen,
-  readOnly = false,
-}: {
-  thread: Thread;
-  about: string;
-  initialReply: string;
-  onReplyTextChange: (text: string) => void;
-  onBack: () => void;
-  onReply: (body: string) => Promise<boolean>;
-  onResolve: () => void;
-  onReopen: () => void;
-  readOnly?: boolean;
-}) {
-  const messagesRef = useRef<HTMLDivElement>(null);
-  const messages = [
-    { id: 'first', author: thread.author, body: thread.body, createdAt: thread.createdAt },
-    ...thread.replies,
-  ];
-  const count = messages.length;
-  // Opening a thread shows its latest message; a new message scrolls into view. A message taller
-  // than the pane is shown from its start (author and time), not its last lines.
-  useLayoutEffect(() => {
-    const pane = messagesRef.current;
-    if (!pane) return;
-    const last = pane.querySelector<HTMLElement>('[data-colab-message]:last-child');
-    pane.scrollTop = last ? latestMessageScroll(pane, last) : pane.scrollHeight;
-  }, [thread.id, count]);
-  const resolved = thread.status === 'resolved';
-  return (
-    <>
-      <ConversationHead>
-        <Line>
-          <Button
-            variant="ghost"
-            size="small"
-            padding="small"
-            ariaLabel={false}
-            data-colab-thread-back=""
-            onClick={onBack}
-          >
-            <ChevronLeftIcon />
-            All threads
-          </Button>
-          <Spacer />
-          {resolved && <Badge status="positive">Resolved</Badge>}
-          {!readOnly && (
-            <Button
-              variant="outline"
-              size="small"
-              ariaLabel={false}
-              data-colab-thread-status-toggle={resolved ? 'reopen' : 'resolve'}
-              onClick={resolved ? onReopen : onResolve}
-            >
-              {resolved ? 'Reopen' : 'Resolve'}
-            </Button>
-          )}
-        </Line>
-        <About data-colab-thread-about="">{about}</About>
-      </ConversationHead>
-      <ScrollPane ref={messagesRef} tabIndex={0} role="region" aria-label="Messages" data-colab-thread-messages="">
-        <Messages>
-          {messages.map((message, index) => (
-            <MessageItem
-              key={message.id}
-              data-colab-message=""
-              data-colab-reply={index === 0 ? undefined : message.id}
-              data-author={message.author}
-            >
-              <Line>
-                <AuthorName data-author={message.author}>
-                  <AuthorIcon author={message.author} />
-                  {authorLabel(message.author)}
-                </AuthorName>
-                <Muted title={fullTime(message.createdAt)}>
-                  <time dateTime={message.createdAt}>{timeAgo(message.createdAt)}</time>
-                </Muted>
-              </Line>
-              <Body>{message.body}</Body>
-            </MessageItem>
-          ))}
-        </Messages>
-      </ScrollPane>
-      {!readOnly && (
-        <ReplyBox data-colab-reply-box="">
-          <Composer
-            key={thread.id}
-            name="reply"
-            placeholder={resolved ? 'Reply (keeps it resolved)…' : 'Reply…'}
-            submitLabel="Reply"
-            maxRows={6}
-            initial={initialReply}
-            onTextChange={onReplyTextChange}
-            onSubmit={onReply}
-          />
-        </ReplyBox>
-      )}
-    </>
-  );
-}
 
 export function ThreadSidebar({
   threads,
@@ -563,6 +291,9 @@ export function ThreadSidebar({
   initialFilter = 'open',
   storyName = defaultStoryName,
   zoom: zoomProp,
+  pin,
+  drafts,
+  navigation,
 }: ThreadSidebarProps) {
   useMinuteTick();
   const measuredZoom = useFrameZoom();
@@ -571,72 +302,106 @@ export function ThreadSidebar({
   const counts = useMemo(() => filterCounts(threads), [threads]);
   const groups = useMemo(() => threadGroups(threads, items, filter), [threads, items, filter]);
   const open = openId ? threads.find((thread) => thread.id === openId) : undefined;
-  const replyDrafts = useRef(new Map<string, string>());
-  const listRef = useRef<HTMLDivElement>(null);
 
-  // Opening a conversation from its row, or closing it from inside the sidebar (Back, Escape),
-  // removes the focused element. Focus then moves to what replaced it: the conversation's messages
-  // on open, the thread's row on close. A thread opened or closed from the page (pin, J/K, Escape
-  // on the page) leaves focus where it is.
-  const focusNext = useRef(false);
-  const jumpFromRow = (threadId: string) => {
-    focusNext.current = true;
-    onJump(threadId);
+  const [localDrafts] = useState(() => replyDraftsFor());
+  const replyDrafts = drafts ?? localDrafts;
+  const listRef = useRef<HTMLDivElement>(null);
+  const asideRef = useRef<HTMLElement>(null);
+  const visible = useMemo(() => groups.flatMap((group) => group.threads.map((t) => t.id)), [groups]);
+  const index = openId ? visible.indexOf(openId) : -1;
+  const previous = visible[index - 1];
+  const next = visible[index + 1];
+  const row = (id: string) =>
+    listRef.current?.querySelector<HTMLElement>('[data-colab-thread-row="' + CSS.escape(id) + '"]');
+  const activate = (id: string) => {
+    row(id)?.focus({ preventScroll: true });
+    onJump(id);
   };
-  const closeFromSidebar = () => {
-    focusNext.current = true;
+  const move = (step: 1 | -1) => {
+    const id = step === 1 ? next : index < 0 ? visible.at(-1) : previous;
+    if (id) activate(id);
+  };
+  React.useImperativeHandle(navigation, () => move);
+  const close = () => {
+    if (openId) row(openId)?.focus({ preventScroll: true });
     onClose();
   };
-
   const onKeyDown = (event: React.KeyboardEvent) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
     if (event.key === 'Escape' && open) {
       event.preventDefault();
       event.stopPropagation();
-      closeFromSidebar();
+      close();
       return;
     }
+    if (isTyping(event.nativeEvent) || event.shiftKey) return;
     const target = event.target as HTMLElement;
-    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && target.matches('[data-colab-thread-row]')) {
-      event.preventDefault();
-      const rows = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-colab-thread-row]') ?? [])];
-      const index = rows.indexOf(target);
-      rows[index + (event.key === 'ArrowDown' ? 1 : -1)]?.focus();
-    }
+    const arrow = target.matches('[data-colab-thread-row]') && ['ArrowDown', 'ArrowUp'].includes(event.key);
+    if (!arrow && event.key !== 'j' && event.key !== 'k') return;
+    event.preventDefault();
+    const step = event.key === 'ArrowDown' || event.key === 'j' ? 1 : -1;
+    if (arrow) {
+      const id = visible[visible.indexOf(target.dataset.colabThreadRow!) + step];
+      if (id) activate(id);
+    } else move(step);
   };
 
-  // The list is hidden while a conversation is shown, which loses its scroll position: keep it.
-  const listScroll = useRef(0);
-  const isOpen = !!open;
+  // A new pin selection can be outside the current filter. A change to a thread already
+  // selected (e.g. a reply in Waiting on me) must instead respect the current filter.
+  const last = useRef<string | null>(null);
+  const priorOrder = useRef<string[]>([]);
+  const focused = useRef<string | null>(null);
   useLayoutEffect(() => {
     const list = listRef.current;
-    if (list && !isOpen) list.scrollTop = listScroll.current;
-  }, [isOpen]);
-
-  const asideRef = useRef<HTMLElement>(null);
-  const lastOpen = useRef<string | null>(null);
-  useEffect(() => {
-    const moveFocus = focusNext.current;
-    focusNext.current = false;
-    if (open) {
-      lastOpen.current = open.id;
-      if (moveFocus) {
-        asideRef.current?.querySelector<HTMLElement>('[data-colab-thread-messages]')?.focus({ preventScroll: true });
-      }
+    if (!list) return;
+    const before = priorOrder.current;
+    const prior = last.current;
+    const changed = prior !== openId;
+    if (open && changed && index < 0) {
+      setFilter(open.status === 'resolved' ? 'resolved' : 'open');
       return;
     }
-    const id = lastOpen.current;
-    lastOpen.current = null;
-    if (!id) return;
-    const row = listRef.current?.querySelector<HTMLElement>(`[data-colab-thread-row="${CSS.escape(id)}"]`);
-    if (row && moveFocus) row.focus({ preventScroll: true });
-  }, [open]);
-
+    last.current = openId;
+    priorOrder.current = visible;
+    if (openId && index < 0) onClose();
+    const lost = focused.current;
+    if (lost && !visible.includes(lost)) {
+      focused.current = null;
+      const doc = list.ownerDocument;
+      if (doc.activeElement === doc.body) {
+        const id = visible[Math.min(before.indexOf(lost), visible.length - 1)];
+        const target = id
+          ? row(id)
+          : asideRef.current?.querySelector<HTMLElement>('[data-colab-thread-filter="' + filter + '"]');
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: 'nearest' });
+      }
+    }
+    if (!changed) return;
+    const selected = openId ?? (prior && row(prior) === list.ownerDocument.activeElement ? prior : null);
+    if (!selected) return;
+    const card = row(selected)?.parentElement;
+    if (!card) return;
+    const rect = card.getBoundingClientRect();
+    const view = list.getBoundingClientRect();
+    const scale = view.height / list.offsetHeight || 1;
+    const top = view.top + 28 * scale;
+    // Scroll only the rail, and only the distance needed to clear the sticky group title.
+    if (rect.top < top || rect.bottom > view.bottom)
+      list.scrollTop += (rect.top < top ? rect.top - top : Math.min(rect.top - top, rect.bottom - view.bottom)) / scale;
+  }, [visible, openId, index, open, filter, onClose]);
   return (
     <Aside
       ref={asideRef}
       aria-label="Threads"
       data-colab-thread-sidebar=""
-      data-colab-thread-sidebar-view={open ? 'conversation' : 'list'}
+      data-colab-thread-sidebar-view="list"
+      onFocusCapture={(e) => {
+        focused.current =
+          e.target.closest<HTMLElement>('[data-colab-discussion]')?.dataset.colabDiscussion ??
+          e.target.closest<HTMLElement>('[data-thread-id]')?.dataset.threadId ??
+          null;
+      }}
       style={{ width: THREAD_SIDEBAR_WIDTH, zoom: zoom === 1 ? undefined : 1 / zoom }}
       onKeyDown={onKeyDown}
     >
@@ -645,6 +410,28 @@ export function ThreadSidebar({
         <HeadTitle>Threads</HeadTitle>
         <Muted data-colab-thread-total={counts.open}>{openCountLabel(counts.open)}</Muted>
         <Spacer />
+        <Button
+          variant="ghost"
+          size="small"
+          padding="small"
+          ariaLabel="Previous comment"
+          tooltip="Previous comment (K)"
+          disabled={!previous}
+          onClick={() => move(-1)}
+        >
+          <ChevronUpIcon />
+        </Button>
+        <Button
+          variant="ghost"
+          size="small"
+          padding="small"
+          ariaLabel="Next comment"
+          tooltip="Next comment (J)"
+          disabled={!next}
+          onClick={() => move(1)}
+        >
+          <ChevronDownIcon />
+        </Button>
         {onCollapse && (
           <Button
             variant="ghost"
@@ -658,72 +445,56 @@ export function ThreadSidebar({
           </Button>
         )}
       </Head>
-      {open ? (
-        <Pane data-colab-thread={open.id}>
-          <Conversation
-            thread={open}
-            about={threadAbout(open, items, storyName)}
-            initialReply={replyDrafts.current.get(open.id) ?? ''}
-            onReplyTextChange={(text) => {
-              if (text) replyDrafts.current.set(open.id, text);
-              else replyDrafts.current.delete(open.id);
-            }}
-            onBack={closeFromSidebar}
-            onReply={(body) => onReply(open.id, body)}
-            onResolve={() => void onResolve(open.id)}
-            onReopen={() => void onReopen(open.id)}
-            readOnly={readOnly}
-          />
-        </Pane>
-      ) : null}
-      <Pane hidden={!!open}>
-        <FilterBar filter={filter} counts={counts} onChange={setFilter} />
-        <ScrollPane
-          ref={listRef}
-          data-colab-thread-list=""
-          role="region"
-          aria-label="Thread list"
-          tabIndex={-1}
-          onScroll={(event) => {
-            if (!isOpen) listScroll.current = event.currentTarget.scrollTop;
-          }}
-        >
-          {threads.length === 0 ? (
-            <Empty data-colab-thread-empty="">
-              <strong>No threads yet</strong>
-              {readOnly
-                ? 'This collection has no threads.'
-                : 'Press C or use Comment in the toolbar, then click a story or an element in it. Threads your agent starts show up here too.'}
-            </Empty>
-          ) : groups.length === 0 ? (
-            <Empty data-colab-thread-empty={filter}>{EMPTY_FILTER_TEXT[filter]}</Empty>
-          ) : (
-            groups.map((group) => {
-              const title = groupTitle(group, storyName);
-              return (
-                <div role="group" key={group.key} data-colab-thread-group={group.key} aria-label={title}>
-                  <GroupHead>
-                    <span title={title}>{title}</span>
-                    <GroupCount data-colab-thread-group-count={group.openCount} title={openCountLabel(group.openCount)}>
-                      {group.openCount} open
-                    </GroupCount>
-                  </GroupHead>
-                  <ThreadList>
-                    {group.threads.map((thread) => (
-                      <ThreadRowButton
-                        key={thread.id}
-                        thread={thread}
-                        about={threadAbout(thread, items, storyName)}
-                        onJump={jumpFromRow}
-                      />
-                    ))}
-                  </ThreadList>
-                </div>
-              );
-            })
-          )}
-        </ScrollPane>
-      </Pane>
+      <FilterBar
+        filter={filter}
+        counts={counts}
+        onChange={(value) => {
+          if (open && !matchesFilter(open, value)) onClose();
+          setFilter(value);
+        }}
+      />
+      <ScrollPane ref={listRef} data-colab-thread-list="" role="region" aria-label="Thread list" tabIndex={-1}>
+        {threads.length === 0 ? (
+          <Empty data-colab-thread-empty="">
+            <strong>No threads yet</strong>
+            {readOnly
+              ? 'This collection has no threads.'
+              : 'Press C or use Comment in the toolbar, then click a story or an element in it. Threads your agent starts show up here too.'}
+          </Empty>
+        ) : groups.length === 0 ? (
+          <Empty data-colab-thread-empty={filter}>{EMPTY_FILTER_TEXT[filter]}</Empty>
+        ) : (
+          groups.map((group) => {
+            const title = groupTitle(group, storyName);
+            return (
+              <div role="group" key={group.key} data-colab-thread-group={group.key} aria-label={title}>
+                <GroupHead>
+                  <span title={title}>{title}</span>
+                  <GroupCount data-colab-thread-group-count={group.openCount} title={openCountLabel(group.openCount)}>
+                    {group.openCount} open
+                  </GroupCount>
+                </GroupHead>
+                <ThreadList>
+                  {group.threads.map((thread) => (
+                    <ThreadRow
+                      key={thread.id}
+                      thread={thread}
+                      about={threadAbout(thread, items, storyName)}
+                      expanded={thread.id === openId}
+                      pin={pin?.dataset.colabPin === thread.id ? pin : null}
+                      readOnly={readOnly}
+                      onToggle={() => (thread.id === openId ? onClose() : activate(thread.id))}
+                      onStatus={() => (thread.status === 'resolved' ? onReopen(thread.id) : onResolve(thread.id))}
+                      drafts={replyDrafts}
+                      onReply={onReply}
+                    />
+                  ))}
+                </ThreadList>
+              </div>
+            );
+          })
+        )}
+      </ScrollPane>
     </Aside>
   );
 }

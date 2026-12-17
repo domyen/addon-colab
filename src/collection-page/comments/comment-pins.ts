@@ -4,8 +4,8 @@
  *
  * A pin's point comes from its anchor:
  * - `story`: the frame's top-left corner plus the anchor's `x`/`y` offset (the corner without one);
- * - `element`: the element's top-right corner inside its frame. When the element cannot be found
- *   the pin falls back to the frame's corner and is `detached`.
+ * - `element`: the picked point inside the element, or the top-right for a selector alone.
+ *   A detached pick uses its saved story position, and older targets fall back to the frame corner.
  * An anchor whose frame is no longer in the collection has no place on the page (`orphan`); the comment
  * still shows in the list. A `collection` anchor (about the collection as a whole) has no pin at all.
  */
@@ -70,7 +70,11 @@ export function pinPlacement(
       frameId: frame.id,
     };
   }
-  return { state: resolved.kind, point: { x: frame.x, y: frame.y }, frameId: frame.id };
+  return {
+    state: resolved.kind,
+    point: { x: frame.x + (anchor.point?.x ?? 0), y: frame.y + (anchor.point?.y ?? 0) },
+    frameId: frame.id,
+  };
 }
 
 /**

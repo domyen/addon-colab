@@ -91,7 +91,7 @@ export function installParking(w: Window & typeof globalThis) {
   const animations: Animation[] = [];
   const playing = new Map<HTMLMediaElement, string>();
   const update = () => {
-    const next = host.hasAttribute('data-colab-parked');
+    const next = host.hasAttribute('data-colab-parked') || frame.hasAttribute('data-story-frame-retained');
     if (next === parked) return;
     parked = next;
     if (parked) {
@@ -133,6 +133,7 @@ export function installParking(w: Window & typeof globalThis) {
     }
   };
   const observer = new w.MutationObserver(update);
+  observer.observe(frame, { attributes: true, attributeFilter: ['data-story-frame-retained'] });
   observer.observe(host, { attributes: true, attributeFilter: ['data-colab-parked'] });
   w.addEventListener('pagehide', () => observer.disconnect(), { once: true });
   update();

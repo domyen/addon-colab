@@ -134,6 +134,7 @@ import { type Reflow, reflowStep } from '../canvas/reflow';
 import { PageNotice, type PageNoticeContent } from './PageNotice';
 import { type FrameCommentActions, FrameComments, ThreadCount } from '../comments/FrameComments';
 import { ThreadSidebar } from '../comments/ThreadSidebar';
+import { replyDraftsFor } from '../comments/reply-drafts';
 import { openThreadOrder, stepThread } from '../comments/thread-list';
 import { type Draft, isTyping, useCommentModeKeys, useThreads } from '../comments/use-threads';
 import { isCollectionParked, onCollectionShown, useParked } from '../parked';
@@ -1712,10 +1713,17 @@ function LoadedPage({
     [storyFor],
   );
 
+  const [threadPin, setThreadPin] = useState<HTMLButtonElement | null>(null);
+  const replyDrafts = useMemo(
+    () => replyDraftsFor(collection.id, collection.createdAt),
+    [collection.id, collection.createdAt],
+  );
+  const threadNavigation = useRef<((step: 1 | -1) => void) | null>(null);
   const commentActions = useRef<FrameCommentActions | null>(null);
   commentActions.current = {
     ...threadState,
-    openThread: threadState.jump,
+    openThread: (id) => (id === openId ? threadState.open(null) : threadState.jump(id)),
+    setThreadPin,
     pressPreview: (id, toggle, inspect, frozen) => {
       actions.current?.select(id, toggle);
       if (inspect) {
@@ -1771,6 +1779,12 @@ function LoadedPage({
       if (event.defaultPrevented || isTyping(event) || isCollectionParked(collection.id)) return;
       const key = event.key.toLowerCase();
       if (key !== 'j' && key !== 'k') return;
+      if (event.isComposing || event.shiftKey) return;
+      if (threadNavigation.current) {
+        event.preventDefault();
+        threadNavigation.current(key === 'j' ? 1 : -1);
+        return;
+      }
       const current = keys.current;
       const next = stepThread(current.threadOrder, current.openId, key === 'j' ? 1 : -1);
       if (!next) return;
@@ -1976,6 +1990,9 @@ function LoadedPage({
         </CanvasSurface>
         {commentMode && (
           <ThreadSidebar
+            navigation={threadNavigation}
+            drafts={replyDrafts}
+            pin={threadPin}
             threads={threadState.threads}
             items={items}
             openId={openId}

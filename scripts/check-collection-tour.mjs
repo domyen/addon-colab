@@ -103,6 +103,7 @@ try {
   await page.reload();
   await waitForCollection(page, 2);
   await verifySession({ active, preview, guide, before });
+  console.log('CANVAS_GUIDE_COMPLETE');
 } finally {
   await browser.close();
 }

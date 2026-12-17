@@ -244,3 +244,33 @@ describe('readPreviewStatus', () => {
     expect(readPreviewStatus(doc(['sb-show-errordisplay']))).toMatchObject({ message: 'The story failed to render' });
   });
 });
+
+it('asks only passive boots to yield for Live and still waits for committed unmount', () => {
+  const timers = fakeTimers();
+  const queue = createLoadQueue({ batch: true, ...timers });
+  const log: string[] = [];
+  const waiting = queue.enqueue(
+    () => log.push('passive'),
+    () => log.push('yield'),
+  );
+  timers.fireAll();
+  const foreground = queue.enqueue(() => log.push('live'));
+  foreground.prioritize('focus');
+  for (const priority of ['adjacent', 'zoom', 'focus'] as const) {
+    waiting.prioritize(priority);
+    foreground.prioritize('focus', true);
+  }
+  expect(log).toEqual(['passive']);
+  waiting.prioritize('visible');
+  foreground.prioritize('focus', true);
+  timers.fireAll();
+  expect(log).toEqual(['passive', 'yield']);
+  expect(queue.stats()).toEqual({ active: 1, queued: 1 });
+  waiting.release();
+  queue.enqueue(() => log.push('retry'));
+  timers.fireAll();
+  expect(log).toEqual(['passive', 'yield', 'live']);
+  foreground.release();
+  timers.fireAll();
+  expect(log).toEqual(['passive', 'yield', 'live', 'retry']);
+});

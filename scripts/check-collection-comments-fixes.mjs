@@ -328,6 +328,9 @@ try {
       made.body === 'Whole story, from the keyboard',
     made,
   );
+  // The file write precedes the channel acknowledgement. The editor owns
+  // focus through confirmation, then the next keyboard pick can begin.
+  await composer.waitFor({ state: 'detached', timeout: 5000 });
   await preview.locator('[data-colab-comment-surface="tall"]').focus();
   await page.keyboard.press(' ');
   await composer.waitFor({ timeout: 5000 });
@@ -458,6 +461,9 @@ try {
   if (!(await commentMode(page))) await preview.locator('[data-colab-comments-toggle]').click();
   await preview.locator('[data-colab-thread-row="thread-inbox"]').click();
   await waitForPinState(page, 'thread-inbox', 'attached').catch(() => undefined);
+  // Wait for the animated camera move before reading the pin and its story separately.
+  const inboxPin = await preview.locator('[data-colab-pin="thread-inbox"]').elementHandle();
+  await inboxPin.waitForElementState('stable', { timeout: 5000 });
   const jumped = await elementPinCheck(page, 'thread-inbox', 'inbox', {
     selector: 'button',
     text: 'Reply to message 15',
@@ -621,10 +627,13 @@ try {
   const opened = await sidebarState();
   check(
     'a row in the sidebar opens its thread with one click, and the draft is still there',
-    opened.view === 'conversation' && opened.draftPin && readCollection().threads.length === threadsBefore,
+    opened.view === 'list' &&
+      (await preview.locator('[data-colab-thread="thread-unique"]').count()) === 1 &&
+      opened.draftPin &&
+      readCollection().threads.length === threadsBefore,
     opened,
   );
-  await preview.locator('[data-colab-thread-back]').click();
+  await preview.locator('[data-colab-thread-row][aria-expanded="true"]').click();
   await preview.locator('[data-colab-draft-pin]').click();
   await composer.waitFor({ timeout: 5000 });
   check(

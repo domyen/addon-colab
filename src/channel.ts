@@ -177,7 +177,7 @@ export interface CollectionOperations {
     result: { collection: CollectionFile; thread: Thread };
   };
   addReply: {
-    args: { collectionId: string; threadId: string; reply: ReplyInput };
+    args: { collectionId: string; threadId: string; replyId?: string; reply: ReplyInput };
     result: { collection: CollectionFile; thread: Thread; reply: Reply };
   };
   /**

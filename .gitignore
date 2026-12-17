@@ -11,3 +11,5 @@ chromatic-diagnostics.json
 
 # Temporary Storybook configs and collections used by checks
 .sb-*/
+
+output/playwright/

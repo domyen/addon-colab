@@ -147,6 +147,16 @@ export const elementAnchorSchema = z.object({
   type: z.literal('element'),
   itemId: id,
   target: elementTargetSchema,
+  /** Pointer picks only. u/v are fractions of the target's border box. x/y retain the
+   * original story-document point for an unavailable or detached target. */
+  point: z
+    .object({
+      u: z.number().min(0).max(1),
+      v: z.number().min(0).max(1),
+      x: z.number().nonnegative(),
+      y: z.number().nonnegative(),
+    })
+    .optional(),
 });
 
 /**

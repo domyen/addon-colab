@@ -64,12 +64,15 @@ for (const width of [375, 768]) {
     );
     const pin = item.locator('[data-colab-draft-pin]');
     assert.equal(await pin.getAttribute('data-state'), 'attached');
-    const box = await pin.boundingBox();
-    // The visible bubble points to the original click, not a distant corner
-    // of its resolved DOM element. The authored element anchor is unchanged.
+    const tip = await pin.evaluate((el) => {
+      const p = new DOMPoint(10, 24).matrixTransform(el.querySelector('svg').getScreenCTM());
+      const outer = el.ownerDocument.defaultView.frameElement;
+      const r = outer.getBoundingClientRect();
+      return { x: r.left + (p.x * r.width) / outer.offsetWidth, y: r.top + (p.y * r.height) / outer.offsetHeight };
+    });
     assert.ok(
-      Math.abs(box.x - click.x) <= 1 && Math.abs(box.y + box.height - click.y) <= 1,
-      `${width}px: first draft pin must point at ${JSON.stringify(click)}, got ${JSON.stringify(box)}`,
+      Math.abs(tip.x - click.x) <= 1 && Math.abs(tip.y - click.y) <= 1,
+      `${width}px: first draft pin must point at ${JSON.stringify(click)}, got ${JSON.stringify(tip)}`,
     );
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');

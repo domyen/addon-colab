@@ -108,8 +108,17 @@ export function pinBox(
   return { left, top, clamped, hidden };
 }
 
-/** An element's pin point on the layer: its top-right corner. */
-export function elementPinPoint(layerRect: Rect): Point {
+/** Preserve the delivered press, including subpixel coordinates at fractional canvas zoom. */
+export function elementOffset(point: Point, scroll: Point, rect: Rect) {
+  const u = (point.x - rect.left) / rect.width;
+  const v = (point.y - rect.top) / rect.height;
+  if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1)) return undefined;
+  return { u, v, ...storyOffset(point, scroll) };
+}
+
+/** Older and selector-only anchors have no pointer sample and keep their corner. */
+export function elementPinPoint(layerRect: Rect, point?: { u: number; v: number }): Point {
+  if (point) return { x: layerRect.left + point.u * layerRect.width, y: layerRect.top + point.v * layerRect.height };
   return { x: layerRect.left + layerRect.width, y: layerRect.top };
 }
 
@@ -135,7 +144,7 @@ export function storyPinPoint(
 
 /** The story-document offset of a press at a story client point (what a story anchor stores). */
 export function storyOffset(storyPoint: Point, scroll: Point): Point {
-  return { x: Math.max(0, Math.round(storyPoint.x + scroll.x)), y: Math.max(0, Math.round(storyPoint.y + scroll.y)) };
+  return { x: Math.max(0, storyPoint.x + scroll.x), y: Math.max(0, storyPoint.y + scroll.y) };
 }
 
 /**

@@ -185,6 +185,10 @@ const viewportOptionsSchema = z
   .max(500);
 const threadInputSchema = z.object({ author: authorSchema, body: messageBodySchema, anchor: anchorSchema });
 const indexSchema = z.number().int().min(0);
+const replyIdSchema = z
+  .string()
+  .regex(/^reply-[a-f0-9]{12}$/)
+  .optional();
 const replyInputSchema = z.object({ author: authorSchema, body: messageBodySchema });
 
 /** Creates a store. Prefer `getCollectionStore`; two stores on one directory do not share locks. */
@@ -789,12 +793,21 @@ export function createCollectionStore(options: CollectionStoreOptions): Collecti
       return { collection: collection, thread: result };
     },
 
-    async addReply({ collectionId, threadId, reply }) {
+    async addReply({ collectionId, threadId, replyId, reply }) {
+      // A browser can lose the response after the write. Retrying that same buffer
+      // reuses its id. Other callers can continue to let the store assign one.
+      const id = parseInput(replyIdSchema, replyId, 'replyId');
       const input = parseInput(replyInputSchema, reply, 'reply');
       const { collection, result } = await mutate(collectionId, (current) => {
         const index = findIndex(current.threads, threadId, 'thread', collectionId);
-        const added = { id: createId('reply'), ...input, createdAt: now().toISOString() };
         const target = current.threads[index]!;
+        const existing = id && target.replies.find((r) => r.id === id);
+        if (existing) {
+          if (existing.author !== input.author || existing.body !== input.body)
+            throw new CollectionStoreError('CONFLICT', 'This reply id already belongs to another message');
+          return { collection: current, result: { thread: target, reply: existing }, unchanged: true };
+        }
+        const added = { id: id ?? createId('reply'), ...input, createdAt: now().toISOString() };
         const updated = { ...target, replies: [...target.replies, added] };
         return {
           collection: { ...current, threads: current.threads.with(index, updated) },

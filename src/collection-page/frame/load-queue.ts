@@ -13,18 +13,19 @@ export type LoadPriority = 'focus' | 'adjacent' | 'zoom' | 'visible';
 const rank = { focus: 0, adjacent: 1, zoom: 2, visible: 3 };
 
 export interface LoadHandle {
-  prioritize: (priority: LoadPriority) => void;
+  prioritize: (priority: LoadPriority, live?: boolean) => void;
   release: () => void;
 }
 
 export interface LoadQueue {
-  enqueue: (start: () => void) => LoadHandle;
+  enqueue: (start: () => void, yieldPassive?: () => void) => LoadHandle;
   hold: (ms: number) => void;
   stats: () => { active: number; queued: number };
 }
 
 interface Task {
   start: () => void;
+  yieldPassive?: () => void;
   state: 'queued' | 'started' | 'released';
   priority: LoadPriority;
 }
@@ -35,24 +36,24 @@ export function createLoadQueue({
   setTimer = (callback, ms) => setTimeout(callback, ms),
   clearTimer = (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
 }: LoadQueueOptions = {}): LoadQueue {
-  let active = 0;
+  const active = new Set<Task>();
   const queue: Task[] = [];
   let holdTimer: unknown;
   let pending: unknown;
 
   function drain() {
-    while (active < concurrency && queue.length) {
+    while (active.size < concurrency && queue.length) {
       // FIFO within a priority, including tour leases issued in ring order.
       const next = queue.reduce((a, b) => (rank[a.priority] <= rank[b.priority] ? a : b));
       if (holdTimer !== undefined && next.priority !== 'focus') return;
       queue.splice(queue.indexOf(next), 1);
       next.state = 'started';
-      active++;
+      active.add(next);
       next.start();
     }
   }
   const schedule = () => {
-    if (!queue.length || active >= concurrency) return;
+    if (!queue.length || active.size >= concurrency) return;
     if (!batch) return drain();
     if (pending === undefined)
       pending = setTimer(() => {
@@ -61,19 +62,26 @@ export function createLoadQueue({
       }, 0);
   };
   return {
-    enqueue(start) {
-      const task: Task = { start, state: 'queued', priority: 'visible' };
+    enqueue(start, yieldPassive) {
+      const task: Task = { start, yieldPassive, state: 'queued', priority: 'visible' };
       queue.push(task);
       schedule();
       return {
-        prioritize(priority) {
-          if (task.state !== 'queued') return;
+        prioritize(priority, live) {
           task.priority = priority;
+          if (task.state !== 'queued') return;
+          if (live && priority === 'focus' && active.size === concurrency) {
+            for (const running of active) {
+              if (running.priority !== 'visible' || !running.yieldPassive) continue;
+              running.yieldPassive();
+              break;
+            }
+          }
           schedule();
         },
         release() {
           if (task.state === 'released') return;
-          if (task.state === 'started') active--;
+          if (task.state === 'started') active.delete(task);
           else queue.splice(queue.indexOf(task), 1);
           task.state = 'released';
           schedule();
@@ -87,7 +95,7 @@ export function createLoadQueue({
         drain();
       }, ms);
     },
-    stats: () => ({ active: active, queued: queue.length }),
+    stats: () => ({ active: active.size, queued: queue.length }),
   };
 }
 

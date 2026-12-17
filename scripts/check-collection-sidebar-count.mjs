@@ -151,8 +151,12 @@ async function checkBadgeLayout(page, theme, out) {
   const all = async () => (await Promise.all(LAYOUT_ROWS.map((id) => badgeProblems(page, id)))).flat();
   for (const width of [240, 480]) {
     await page.goto(COLLECTION_URL);
-    await page.locator(`[role="row"][data-item-id="${BUSY_ROW}"] [data-colab-thread-count]`).waitFor({ timeout: 30000 });
-    await page.locator(`[role="row"][data-item-id="${LAYOUT_ROWS[0]}"] [data-colab-thread-count]`).waitFor({ timeout: 15000 });
+    await page
+      .locator(`[role="row"][data-item-id="${BUSY_ROW}"] [data-colab-thread-count]`)
+      .waitFor({ timeout: 30000 });
+    await page
+      .locator(`[role="row"][data-item-id="${LAYOUT_ROWS[0]}"] [data-colab-thread-count]`)
+      .waitFor({ timeout: 15000 });
     const actual = await setSidebarWidth(page, width);
     check(`${theme}, ${width} px sidebar: the sidebar is ${width} px wide`, Math.abs(actual - width) <= 2, actual);
     const at = `${theme}, ${width} px sidebar`;
@@ -163,7 +167,8 @@ async function checkBadgeLayout(page, theme, out) {
       return span.scrollWidth > span.clientWidth;
     });
     check(`${at}: the long name truncates`, name);
-    if (width === 240) await page.screenshot({ path: join(out, `sidebar-count-${theme}-rest.png`), clip: await sidebar() });
+    if (width === 240)
+      await page.screenshot({ path: join(out, `sidebar-count-${theme}-rest.png`), clip: await sidebar() });
 
     const hovered = [];
     for (const id of LAYOUT_ROWS) {
@@ -195,7 +200,8 @@ async function checkBadgeLayout(page, theme, out) {
     const selected = await row(LAYOUT_ROWS[2]).getAttribute('data-selected');
     check(`${at}: the long-named row is selected`, selected === 'true', selected);
     check(`${at}: badges fit on a selected row`, (await all()).length === 0, await all());
-    if (width === 240) await page.screenshot({ path: join(out, `sidebar-count-${theme}-selected.png`), clip: await sidebar() });
+    if (width === 240)
+      await page.screenshot({ path: join(out, `sidebar-count-${theme}-selected.png`), clip: await sidebar() });
   }
 }
 
@@ -240,16 +246,17 @@ try {
   await page.screenshot({ path: join(OUT, 'sidebar-count-light.png') });
 
   // ---- Resolve and reopen from the page -------------------------------------------------------------
+  await preview.locator('[data-colab-thread-filter="all"]').click();
   const conversation = preview.locator(`[data-colab-thread="${thread.id}"]`);
   if ((await conversation.count()) === 0) await preview.locator(`[data-colab-thread-row="${thread.id}"]`).click();
-  await preview.locator('[data-colab-thread-status-toggle="resolve"]').click();
-  await preview.locator('[data-colab-thread-status-toggle="reopen"]').waitFor({ timeout: 5000 });
+  await conversation.locator('[data-colab-thread-status-toggle="resolve"]').click();
+  await conversation.locator('[data-colab-thread-status-toggle="reopen"]').waitFor({ timeout: 5000 });
   check('Resolve saves the thread', readCollection().threads.find((t) => t.id === thread.id)?.status === 'resolved');
   result = await waitForRow(page, COLLECTION_ROW, null, 'Collection');
   check(`resolving removes the count (${result.ms} ms)`, result.state?.count === null, result.state);
   check('and the row reads its plain name again', expect(result.state, null, 'Collection'), result.state);
 
-  await preview.locator('[data-colab-thread-status-toggle="reopen"]').click();
+  await conversation.locator('[data-colab-thread-status-toggle="reopen"]').click();
   result = await waitForRow(page, COLLECTION_ROW, '1', 'Collection, 1 open thread');
   check(
     `reopening brings it back (${result.ms} ms)`,

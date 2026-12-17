@@ -1,5 +1,7 @@
 # CoLab canvas replay index
 
+Run `pnpm check:canvas` locally and in CI. The [suite map](canvas-suite.md) lists the executable checks, evidence files and remaining reviewer judgments for each report.
+
 Use this with the [release checklist](canvas-regression-checklist.md). Each row names the closest automated check and the evidence the reviewer still has to collect. Keep **one result per case and matrix cell**, including failures, skips and missing evidence. The historical observations below expire on any change of build, fixture, profile or inputs.
 
 ## Reproduce the checks
@@ -8,6 +10,7 @@ Start in a disposable checkout with dependencies installed, an unused local port
 
 ```sh
 pnpm build
+pnpm check:browser collection-frame-scrollbars
 pnpm check:browser collection-inspect collection-title-inspection collection-comment-handoff collection-viewport-menu
 pnpm check:browser collection-live-inspect
 pnpm test
@@ -26,6 +29,25 @@ node scripts/verify-collection-reversal.mjs "$PORT" "$A" "$B" "$C"
 
 Repeat the burst for light and dark at both 0.523 and 0.26. Run the non-burst control without `PAN_VERIFY_RETURN` or `PAN_VERIFY_BURST`. These probes sample browser state. Pair them with the checklist’s independent first-paint filmstrip, input and presentation timestamps. Two round trips to B cannot stand in for a five-collection return.
 
+### PAN-04 and LIVE-01
+
+Use a disposable copy of the actual Landing Pages manager, its local signed regional provider and the verified Brave executable. The script opens a fresh offscreen browser at 1680 × 1030 with DPR 2. It blocks external requests and review writes. Set `OUT` to an existing private directory outside the checkout. The evidence includes story pixels. Use a new directory per run.
+
+```sh
+verify_colab_visual() {
+  EVIDENCE="$OUT/$1-$2-$4" node scripts/verify-visual-continuity.mjs "$PORT" "$@"
+}
+verify_colab_visual mixed 7166 .523 light
+verify_colab_visual mixed 990 .94 dark
+verify_colab_visual cold 316 .87 dark
+verify_colab_visual fixed 428 .26 light
+verify_colab_visual live 7166 .60 light
+verify_colab_visual live 7166 .60 dark
+verify_colab_visual photo 7166 .26 dark
+```
+
+The seed determines burst sizes, cadence and pointer positions. The camera determines the edge stopping step. `report.json` records exact inputs, transforms, observable frame eligibility, image keys, strip dimensions, decode/revoke times, placeholder ownership, document IDs, wheel timing and a JS heap sample. `pixels.json` links each crop to its JPEG number and stamped preview sample. Inspect the first bad JPEG and both neighbors. The stamp distinguishes inactive collections and tracks the final camera after an animation callback. This fixture's gray and ContextScreen white checks sample interior pixels. Review narrow slivers, white story backgrounds, other collections, actual display cadence and physical gestures separately. Use the fixed-zoom probe above for native strip coverage. In the 19-item pressure case compare retained documents and CSS area as well as decoded images. CSS area and JS heap do not measure total renderer memory.
+
 ## Evidence map
 
 The stage observations refer to the isolated **c2ff2cd** stage reviewed here. This is a partial audit, with no release sign-off. “Open” means no matching proof in the reviewed receipts. The mechanical column uses suffixes of `scripts/check-collection-*.mjs`, names of standalone probes above or unit test filenames. The final column describes required additional evidence. Keep the complete criteria in the checklist.
@@ -39,24 +61,40 @@ The stage observations refer to the isolated **c2ff2cd** stage reviewed here. Th
 | PAN-01  | burst, gestures                                    | Partial, 45 re-entries per theme at 0.523                  | Match every prior paint to first re-entry in both directions, all 19, both paths                                                  |
 | PAN-02  | burst, strip-window.test.ts, paused-return.test.ts | Open for controlled boundaries                             | Step over each band and retention edge, then reverse with delayed admission and pressure                                          |
 | PAN-03  | gestures, live-zoom                                | Open for physical input                                    | Trace actual trackpad and drag, frame intervals, response, document starts and cancellation                                       |
+| PAN-04 | verify-visual-continuity.mjs mixed, cold, fixed | Run for each candidate | Review seeded first failures and compare physical trackpad motion |
 | PIX-01  | burst, photo-density.test.ts                       | Partial, regional zoom and scroll captures                 | Compare center and both edge crops at exact DPR, including 200 CSS px at 2×                                                       |
 | PIX-02  | strip-window.test.ts, asset-cache.test.ts          | Partial, layered image dimensions                          | Verify visible source coverage, strip joins and delayed, failed and reversed upgrades at each boundary                            |
 | PIX-03  | signature.test.ts, globals.test.ts                 | **Failed** PIX-03-MEDIA below                              | Change one identity input at a time including revision, verify rejection, replacement and recovery                                |
+| PIX-04  | [frame-scrollbars](../../scripts/check-collection-frame-scrollbars.mjs) | Required on every canvas jank check | Compare the same right-edge crop throughout the [frame scrollbar replay](#pix-04-frame-scrollbars) |
 | PIN-01  | inspect, comment-handoff                           | Open                                                       | Check immediate point, focus, clipping, rejected pick and no unintended Live across all collections                               |
 | PIN-02  | comment-handoff, canvas-comments                   | Open                                                       | Save before and after delayed DOM, check visible acknowledgment and exact normalized pin through hydration                        |
 | PIN-03  | comments-fixes, focus-thread                       | Open                                                       | Release old success and failure after another draft opens, verify recovery and recipient                                          |
 | PIN-04  | comments-reload, threads                           | Open                                                       | Compare disposable persisted data across all collections, reply, resolution and original thread                                   |
+| PIN-05  | [pin-point](../../scripts/check-collection-pin-point.mjs), [pin-still](../../scripts/check-collection-pin-still.mjs) | Open | Verify picked image pixel through posting, both paint orders, edge placement, zoom, reattachment and reload |
 | RET-01  | burst with return, return, keep-alive.test.ts      | **Strict host check failed** at 0.523                      | Repeat with user state and recipients below, include first and settled crops on every return                                      |
 | RET-02  | asset-cache.test.ts, photo-density.test.ts         | Open for controlled residency                              | Seed compact, full, stronger, bytes-only and missing-strip states independently, hold fresh detail                                |
 | RET-03  | reversal                                           | Partial, interrupted routes sampled                        | Verify actual click spacing and cancellation phase, late B, same-target repeat and all input recipients                           |
 | RET-04  | frame-links, return                                | Partial, one Back/Forward trace                            | Separate story return, native history, reload, reduced motion and dark full-surround capture                                      |
 | RET-05  | paused, live-inspect, inspect                      | Open                                                       | Separate frozen comment and explicit Live below, serialize boots, cancel, refresh and trigger targeted and unknown HMR            |
+| LIVE-01 | verify-visual-continuity.mjs live, photo | Run for each candidate | Inspect each handoff and use the real child after the click |
 | RET-06  | guidance, tour                                     | Open                                                       | Time the five real stops, skip, reverse, pin landing and thread identity                                                          |
 | KEY-01  | title-inspection, inspect, live-inspect            | Open                                                       | Run both title I paths below, then verify Tab, other shortcuts and editor ownership after reversal                                |
 | KEY-02  | select, canvas-width, canvas-height                | Open                                                       | Repeat grip, Escape and blank click, inspect cursor and edge hits on a small control                                              |
 | SIZE-01 | viewport-menu, viewport-reflow, viewports, undo    | Open                                                       | Replay width and return below, then 375/768/1200 with pin, title, camera and undo                                                 |
 
 ## Checks that need separate verdicts
+
+### PIN-03 Inline replies
+
+Run `pnpm check:browser collection-reply-retention` in a disposable checkout. Type a multiline reply, close Comments and visit five other collections through the manager. Verify the first page left the DOM. Return and compare both the inline and pin fields, a second thread and the same thread ID in another collection. Clearing text discards that buffer. Navigation alone never writes a reply.
+
+Hold a send through eviction. The buffer stays read-only until confirmed or failed. Fail it and return again to verify editable text and visible feedback. Repeat with success while away, a dropped acknowledgement after a write and an echo arriving after timeout and a newer edit. Compare saved IDs as well as text. Identical intentional messages have different IDs. An unchanged retry reuses its ID. Reject a duplicate, a false success, stolen focus or loss of the newer edit.
+
+### PIX-04 Frame scrollbars
+
+1. Run `pnpm check:browser collection-frame-scrollbars` on every candidate and jank check. Confirm that a fixed frame reserves a native scrollbar. Default headless settings can hide the defect. The fixture checks 1200 px at 78.5% and DPR 2, 768 px at 100% and DPR 1, and 375 px at 112.5% and DPR 2. Repeat on an overlay-scrollbar profile.
+2. Through the manager, open UI Tests and compare the 1200 px page with Home and UI Review. Start on an available still, cross its detail threshold and inspect the top-right corner by Sign up as the real paused document takes over. Toggle Live, pause, pan away and return. Repeat at tablet and phone widths with a fractional camera origin. Record the entire transition and the bottom edge.
+3. Record frame width, document client and scroll dimensions, final content bottom and any intentional gutter. A plain auto-height page must fill its CSS width and contain the complete last row without an extra track on either axis. Reject even a transient visible strip, size jump or clip. A 15 CSS px gutter appears about 24 physical pixels wide at 78.5% and DPR 2. Check that a fixed frame and its inner panel still scroll to their ends in Live, and that story-defined gutters remain intact.
 
 ### PIX-03-MEDIA
 
@@ -73,10 +111,10 @@ The c2ff2cd mixed-source trace lost three sources about 28 ms after the dark pha
 
 Use a disposable 800 × 600 story, zero scroll, DPR 2, 50% canvas zoom and an unscaled preview. Put a single named button at (145, 413), size 165 × 60, in both the signed still and the frozen story. Hold only the child navigation in a fresh session. Verify the decoded image and comment layer share an inner 400 × 300 CSS rectangle. Record the outer iframe origin, borders, scroll, layer bounds and client dimensions at input. Start the filmstrip before double-clicking.
 
-1. **Calibrate the driver.** Target the inner image at fractions (¼, ¾). Save the requested manager point, preview pointer events, trusted second click and `colab-image-draft` detail. The latter must equal the initiating click in preview client coordinates. For the unscrolled still compute each axis independently as `round((clickClient - layerStart) × layerClientSize / layerRectSize)`. Do not include the frame border or multiply by DPR. Align the camera so the target falls on an integer preview CSS point. With layer origin (46, 95), require click (146, 320) and story point **(200, 450)**.
+1. **Calibrate the driver.** Target the inner image at fractions (¼, ¾). Save the requested manager point, preview pointer events, trusted second click and `colab-image-draft` detail. The latter must equal the initiating click in preview client coordinates. For the unscrolled still compute each axis independently as `(clickClient - layerStart) × layerClientSize / layerRectSize`. Do not include the frame border or multiply by DPR. Align the camera so the target falls on an integer preview CSS point. With layer origin (46, 95), require click (146, 320) and story point **(200, 450)**.
 2. **Repeat on a fractional grid.** Also exercise the original framing with layer origin (45.5, 94.5). Compare the old border-box target (145.25, 319.75), the inner target (145.5, 319.5) and the neighboring point (146, 320), all preview-local. An integer click at (145, 319) maps exactly to (199, 449), while (146, 320) maps to (201, 451). For browsers delivering fractional clicks use the actual event. Report driver quantization separately. Never accept a one-pixel error against the delivered point or substitute these probes for the aligned control.
-3. **Post before paint.** Type, Escape, reopen the same draft with its text and focus intact, then submit once while the child is still held. Match the single `addThread` request ID and success response. Compare the exact story, item, author, text, type and coordinates with the file and reopened thread. Verify one attached marker from draft through echo, release, child paint and reopen. For this unclamped fixture its bottom-left tip must project back to the click. Check actual marker pixels as well as geometry. After reload use the new transform to project the same stored point. Record any gap, duplicate, drift, unexpected Live or late rewrite.
-4. **Reverse the order.** Release the same child before submit. Verify exact URL, viewport, zero scroll and painted button under the point. Require the unique selector to resolve to that button with matching story, role, name, text and element identity. The draft points to the click. The posted element pin points to the button’s upper-right corner (310, 413). Reopen and reload with the same ID and semantic anchor. A coordinate-only match cannot satisfy this branch.
+3. **Post before paint.** Type, Escape, reopen the same draft with its text and focus intact, then submit once while the child is still held. Match the single `addThread` request ID and success response. Compare the exact story, item, author, text, type and coordinates with the file and reopened thread. Verify one attached marker from draft through echo, release, child paint and reopen. Project the SVG tip (10, 24) through its screen transform and compare it to the delivered click, including when the marker rotates. Check actual marker pixels as well as geometry. After reload use the new transform to project the same stored point. Record any gap, duplicate, drift, unexpected Live or late rewrite.
+4. **Reverse the order.** Release the same child before submit. Verify exact URL, viewport, zero scroll and painted button under the point. Require the unique selector to resolve to that button with matching story, role, name, text and element identity. The draft points to the click. The posted element pin stays at the picked point (200, 450) on that button. Only legacy anchors without a picked point use the upper-right corner (310, 413). Reopen and reload with the same ID and semantic anchor. A coordinate-only match cannot satisfy this branch.
 
 Keep the event trace, channel pair, file snapshots, marker samples and visible crops for both orders. Animation-frame samples alone cannot establish continuous display between screenshots.
 

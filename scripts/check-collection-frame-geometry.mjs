@@ -109,9 +109,29 @@ try {
   await held();
   check(
     'a pending Live frame preserves the last measured height',
-    (await active.isHidden()) && JSON.stringify(await geometry()) === JSON.stringify(initial),
+    JSON.stringify(await geometry()) === JSON.stringify(initial),
+    await geometry(),
+  );
+  // LIVE-01 prepaints the candidate behind an inert retained document. Both
+  // must reject interaction until paint. isHidden() cannot prove occlusion.
+  const retiring = a.locator('[data-story-frame-retained]');
+  const passive = (el) =>
+    el.inert && el.getAttribute('aria-hidden') === 'true' && getComputedStyle(el).pointerEvents === 'none';
+  check(
+    'the old measured frame covers the passive replacement',
+    (await retiring.isVisible()) &&
+      (await retiring.evaluate(passive)) &&
+      (await active.evaluate(passive)) &&
+      (await retiring.evaluate(
+        (el) => el.contentDocument.querySelector('#storybook-root').firstElementChild.offsetHeight,
+      )) === 720,
   );
   await finish(240);
+  check(
+    'only the ready Live document receives input',
+    (await retiring.count()) === 0 &&
+      (await active.evaluate((el) => !el.inert && getComputedStyle(el).pointerEvents !== 'none')),
+  );
   const shrunk = await geometry();
   check(
     'a stable live shrink moves its neighbor to the correct row',

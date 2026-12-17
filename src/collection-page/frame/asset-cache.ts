@@ -2,34 +2,51 @@
 // released on retirement. Never keep a document, object URL or bearer credential here.
 export class AssetCache {
   private entries = new Map<string, Blob>();
-  private pending = new Map<string, Promise<Blob>>();
+  private pending = new Map<string, { job: Promise<Blob>; controller: AbortController; readers: number }>();
   private size = 0;
   constructor(readonly limit: number) {}
+  peek(key: string) {
+    return this.entries.get(key);
+  }
   get bytes() {
     return this.size;
   }
   remove(key: string) {
     this.size -= this.entries.get(key)?.size ?? 0;
     this.entries.delete(key);
+    this.pending.get(key)?.controller.abort();
     this.pending.delete(key);
   }
   clear() {
+    for (const request of this.pending.values()) request.controller.abort();
     this.pending.clear();
     this.entries.clear();
     this.size = 0;
   }
-  read(key: string, fetcher: () => Promise<Blob>) {
+  read(key: string, fetcher: (signal: AbortSignal) => Promise<Blob>, signal?: AbortSignal) {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     const existing = this.entries.get(key);
     if (existing) {
       this.entries.delete(key);
       this.entries.set(key, existing);
       return Promise.resolve(existing);
     }
-    const current = this.pending.get(key);
-    if (current) return current;
-    const job = fetcher()
+    const request = this.pending.get(key) ?? this.start(key, fetcher);
+    request.readers++;
+    if (!signal) return request.job;
+    // A second canvas can share an in-flight image. Stop the fetch only
+    // when the final owner leaves, before a new reader can join it.
+    const leave = () => {
+      if (--request.readers === 0 && this.pending.get(key) === request) this.remove(key);
+    };
+    signal.addEventListener('abort', leave, { once: true });
+    return request.job.finally(() => signal.removeEventListener('abort', leave));
+  }
+  private start(key: string, fetcher: (signal: AbortSignal) => Promise<Blob>) {
+    const controller = new AbortController();
+    const job = fetcher(controller.signal)
       .then((value) => {
-        if (this.pending.get(key) !== job) throw Error('superseded');
+        if (this.pending.get(key)?.job !== job) throw Error('superseded');
         if (value.size <= this.limit) {
           while (this.size + value.size > this.limit) this.remove(this.entries.keys().next().value!);
           this.entries.set(key, value);
@@ -38,10 +55,11 @@ export class AssetCache {
         return value;
       })
       .finally(() => {
-        if (this.pending.get(key) === job) this.pending.delete(key);
+        if (this.pending.get(key)?.job === job) this.pending.delete(key);
       });
-    this.pending.set(key, job);
-    return job;
+    const request = { job, controller, readers: 0 };
+    this.pending.set(key, request);
+    return request;
   }
 }
 
@@ -51,7 +69,14 @@ export class AssetCache {
 export class DecodedImages {
   private images = new Map<
     string,
-    { image: HTMLImageElement; bytes: number; users: number; overview: boolean; retired?: boolean }
+    {
+      image: HTMLImageElement;
+      bytes: number;
+      users: number;
+      overview: boolean;
+      fallbackFor?: string;
+      retired?: boolean;
+    }
   >();
   private used = 0;
   constructor(private limit: number) {}
@@ -75,7 +100,13 @@ export class DecodedImages {
       for (const overview of [false, true]) {
         for (const [key, entry] of this.images) {
           if (needed <= 0) break;
-          if (!entry.users && entry.overview === overview) {
+          // The compact copy lets a mounted large image release its lease
+          // without leaving an empty stage. Keep the pair swappable.
+          if (
+            !entry.users &&
+            entry.overview === overview &&
+            !(entry.fallbackFor && this.images.get(entry.fallbackFor)?.users)
+          ) {
             victims.push(key);
             needed -= entry.bytes;
           }
@@ -118,13 +149,13 @@ export class DecodedImages {
     entry.users++;
     return entry.image.src;
   }
-  store(key: string, image: HTMLImageElement, bytes: number, overview = false) {
+  store(key: string, image: HTMLImageElement, bytes: number, overview = false, fallbackFor?: string) {
     const existing = this.acquire(key);
     if (existing) {
       this.discard(bytes, image.src);
       return existing;
     }
-    this.images.set(key, { image, bytes, users: 1, overview });
+    this.images.set(key, { image, bytes, users: 1, overview, fallbackFor });
     return image.src;
   }
   release(key: string) {

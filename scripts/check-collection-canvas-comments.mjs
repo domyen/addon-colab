@@ -1,6 +1,6 @@
 // Comments on the Canvas view work as in the other views (src/collection-page/comments):
 // - at 50%, 100% and 200% canvas zoom, a press in comment mode starts a thread on the element under
-//   the pointer, and its pin sits on the element's top-right corner; pins stay on their elements
+//   the pointer, and its pin stays on the picked point; pins stay on their elements
 //   after the canvas pans and zooms;
 // - a press on an empty part of a story starts a whole-story thread;
 // - jumping to a thread from the sidebar pans its story (far off screen) into view, loads it, and
@@ -19,6 +19,7 @@ import {
 } from './collection-lib.mjs';
 import {
   expectedPin,
+  elementPinCheck,
   pinAt,
   pins,
   startThread,
@@ -29,32 +30,6 @@ import {
 
 const OUT = process.env.OUT ?? '.';
 
-/** Pins on the same point fan out sideways by this many layer px (FrameComments' STACK_STEP). */
-const STACK_STEP = 22;
-
-/**
- * An element thread's pin should sit on the element's top-right corner. Pins are drawn on the canvas
- * like everything else, so they scale with the canvas zoom (the iframe's drawn scale). With `stacked`
- * threads on the same element, the pin may be any of the fanned-out places.
- */
-async function elementPinCheck(page, threadId, itemId, find, stacked = 1) {
-  const [pin] = await pins(page, threadId);
-  const geo = await storyElement(page, itemId, find);
-  if (!pin || !geo?.element) return { ok: false, pin, geo };
-  const zoom = geo.frame.scale;
-  const expected = expectedPin({ x: geo.element.right, y: geo.element.top }, geo.body, zoom, geo.element);
-  const places = Array.from({ length: stacked }, (_, i) => ({
-    ...expected,
-    left: expected.left + i * STACK_STEP * zoom,
-  }));
-  return {
-    ok: pin.state === 'attached' && places.some((place) => pinAt(pin, place)),
-    pin,
-    expected,
-    zoom,
-    element: geo.element,
-  };
-}
 const settle = (page, ms = 300) => page.waitForTimeout(ms);
 
 const inPage = (page, fn, arg) =>
@@ -123,7 +98,10 @@ for (const level of [0.5, 1, 2]) {
   check(`at ${level * 100}% zoom`, zoom === level, zoom);
   await reveal(page, 'item-a');
   const geo = await storyElement(page, 'item-a', { selector: 'button', text: 'Save draft' });
-  const point = { x: geo.element.left + geo.element.width / 2, y: geo.element.top + geo.element.height / 2 };
+  const point = {
+    x: geo.element.left + geo.element.width * [0.2, 0.5, 0.8][threads.length],
+    y: geo.element.top + geo.element.height / 2,
+  };
   const { thread } = await startThread(page, point, `At ${level * 100}%`);
   threads.push(thread);
   check(
@@ -132,14 +110,8 @@ for (const level of [0.5, 1, 2]) {
     thread.anchor,
   );
   await waitForPinState(page, thread.id, 'attached');
-  const pin = await elementPinCheck(
-    page,
-    thread.id,
-    'item-a',
-    { selector: 'button', text: 'Save draft' },
-    threads.length,
-  );
-  check(`at ${level * 100}% its pin sits on the element's corner`, pin.ok, pin);
+  const pin = await elementPinCheck(page, thread.id, 'item-a', { selector: 'button', text: 'Save draft' });
+  check(`at ${level * 100}% its pin stays at the picked point`, pin.ok, pin);
 }
 
 // Pan and zoom: every pin stays on its element.
@@ -154,13 +126,7 @@ await settle(page);
 await zoomTo(page, 0.75);
 await reveal(page, 'item-a');
 for (const thread of threads) {
-  const pin = await elementPinCheck(
-    page,
-    thread.id,
-    'item-a',
-    { selector: 'button', text: 'Save draft' },
-    threads.length,
-  );
+  const pin = await elementPinCheck(page, thread.id, 'item-a', { selector: 'button', text: 'Save draft' });
   check(`after panning and zooming, the pin of "${thread.body}" is still on its element`, pin.ok, pin);
 }
 

@@ -41,7 +41,8 @@ it('keeps edited roots while disposing only their frozen companions, then resume
     edit.value = 'untouched';
     await go('two');
     await go('three');
-    expect(document.querySelectorAll('input')).toHaveLength(3);
+    for (let i = 4; i <= 8; i++) await go('protected-' + i);
+    expect(document.querySelectorAll('input')).toHaveLength(8);
     expect(document.querySelectorAll('i')).toHaveLength(1);
     await go('one');
     expect(document.querySelector('#one')).toBe(edit);

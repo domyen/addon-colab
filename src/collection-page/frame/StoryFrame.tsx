@@ -26,10 +26,10 @@ import { createFrozenUpdateGate, FROZEN_UPDATE } from './frozen-update';
 import { watchLiveUpdates } from './live-update';
 import { rememberPlaybackScroll } from './playback-scroll';
 import { openPausedFrame } from './paused-frame';
-import { overviewFrame, PhotoLayer, usePhoto, useProfileCover } from './atlas';
+import { overviewFrame, regionalOverview, PhotoLayer, usePhoto, useProfileCover } from './atlas';
 import { TourSlot, LiveOnly, ReturnFrames } from '../keep-alive';
 import { useNearViewport } from './use-near-viewport';
-import { rememberPaused } from './paused-return';
+import { needsDetailPool, rememberPaused } from './paused-return';
 import { listenToStory } from '../canvas/frame-input';
 import { forwardZoomWheel } from './zoom-wheel';
 
@@ -193,44 +193,37 @@ export function StoryFrame({
   /** Bumped to reload the iframe (Retry). */
   const [boot, setBoot] = useState(0);
   const [live, setLive] = useState(liveProp);
+  const src = storyFrameUrl(storyId, { live, base: document.baseURI, viewport, globals });
+
+  const [acceptUpdate] = useState(createFrozenUpdateGate);
+  const [refresh, setRefresh] = useState<{
+    serial: number;
+    previous?: { key: string; src: string; size: string; height: number; playbackTarget?: string };
+  }>({ serial: 0 });
+  const key = src + '#' + boot + ':' + refresh.serial;
   // Capture scroll before changing playback. A frozen document cannot resume
   // its timers, so switching playback replaces only this frame's document.
-  const scroll = useRef<{ storyId: string; restore: ReturnType<typeof rememberPlaybackScroll> } | null>(null);
+  const scroll = useRef<{ size: string; restore: ReturnType<typeof rememberPlaybackScroll> } | null>(null);
   const playback = useCallback(
     (next: boolean) => {
       if (next === live) return;
       const doc = iframeElement?.contentDocument;
-      scroll.current =
-        doc && new URL(doc.URL).searchParams.get('id') === storyId
-          ? { storyId, restore: rememberPlaybackScroll(doc) }
-          : null;
+      // A rapid reversal can still be showing the last ready owner over a
+      // blank or partly rendered replacement. Keep that owner's snapshot.
+      if (load.key === key && load.status.kind === 'ready' && doc?.URL === src)
+        scroll.current = { size, restore: rememberPlaybackScroll(doc) };
       setLive(next);
     },
-    [live, iframeElement, storyId],
+    [live, iframeElement, load, key, src, size],
   );
   const previousProp = useRef(liveProp);
   useLayoutEffect(() => {
     if (liveProp !== previousProp.current) playback(liveProp);
     previousProp.current = liveProp;
   }, [liveProp, playback]);
-  const toggleLive = useCallback(
-    (next: boolean) => {
-      playback(next);
-      onLiveChange?.(next);
-    },
-    [playback, onLiveChange],
-  );
   const onMeasureRef = useRef(onMeasure);
   onMeasureRef.current = onMeasure;
 
-  const src = storyFrameUrl(storyId, { live, base: document.baseURI, viewport, globals });
-
-  const [acceptUpdate] = useState(createFrozenUpdateGate);
-  const [refresh, setRefresh] = useState<{
-    serial: number;
-    previous?: { key: string; src: string; size: string; height: number };
-  }>({ serial: 0 });
-  const key = src + '#' + boot + ':' + refresh.serial;
   // Only a requested paused tour destination may boot ahead of the camera.
   // The manager aborts this lease on cancellation, departure or timeout.
   const [prefetch, setPrefetch] = useState(false);
@@ -302,13 +295,17 @@ export function StoryFrame({
   // bounded set of measured rows without a compatible image. Closer zooms
   // also keep the ordinary spatial margin and the existing return allowance.
   const signedGeometry = itemId || overlay ? overviewFrame(frozenSrc, width) : undefined;
-  const [recent, setRecent] = useState(false);
-  const canRemember = !!itemId && !!signedGeometry && readyForTour && !photo && !slot && !liveOnly;
+  const [recent, setRecent] = useState<false | 'detail' | 'ordinary'>(false);
+  const regional = !!signedGeometry?.levels.length && regionalOverview();
+  const canRemember =
+    !!itemId && !!signedGeometry && readyForTour && (!photo || (regional && photo.needsStory)) && !slot && !liveOnly;
   useLayoutEffect(() => {
     const canvas = rootRef.current?.closest('[data-colab-canvas]');
     if (!canRemember || !canvas) return;
-    return rememberPaused(canvas, setRecent, width * (height ?? measured ?? signedGeometry.height));
-  }, [canRemember, key, width, height, measured, signedGeometry]);
+    const area = width * (height ?? measured ?? signedGeometry.height);
+    const detail = regional && needsDetailPool(canvas, area);
+    return rememberPaused(canvas, (held) => setRecent(held && (detail ? 'detail' : 'ordinary')), area, detail);
+  }, [canRemember, key, width, height, measured, signedGeometry, regional]);
   const retainedPause = readyForTour && ((canRemember && recent) || (photo?.needsStory && (classic || parkOverview)));
   // A real renderer is already usable. Prepare a returning signed
   // projection underneath it, including every visible detail strip.
@@ -329,28 +326,68 @@ export function StoryFrame({
         touring ||
         keep ||
         retainedPause;
+  // Keep the actual last painted iframe through a viewport replacement and
+  // its retries. HMR has its own same-size cover, and a signed image wins
+  // over either an old viewport or a document that has already left the DOM.
+  const lastReady = useRef<{
+    key: string;
+    src: string;
+    storyId: string;
+    width: number;
+    height: number;
+    live: boolean;
+    globals?: string;
+  }>();
+  const last = lastReady.current;
+  // A → B → A before B paints. Reuse only the connected, matching
+  // document still serving as the resize cover, never a detached ready flag.
+  const returning =
+    near && !hold && !slot && !parkOverview && load.key !== key && last?.key === key && last.width === width
+      ? rootRef.current?.querySelector<HTMLIFrameElement>('iframe[data-story-frame-retained]')
+      : null;
+  const resume =
+    returning?.contentDocument?.URL === src && readPreviewStatus(returning.contentDocument).kind === 'ready';
   const failed = load.key === key && (load.status.kind === 'error' || load.status.kind === 'missing');
   const status: FrameStatus = !near
     ? { kind: 'idle' }
-    : load.key === key && (!hold || load.status.kind === 'ready')
-      ? load.status
-      : { kind: hold ? 'idle' : 'queued' };
+    : resume
+      ? { kind: 'ready' }
+      : load.key === key && (!hold || load.status.kind === 'ready')
+        ? load.status
+        : { kind: hold ? 'idle' : 'queued' };
   const mounted = near && hasIframe(status);
+  const [attempt, setAttempt] = useState(0);
+  useLayoutEffect(() => {
+    if (!resume || !returning) return;
+    returning.inert = !!inspecting;
+    setLoad({ key, status: { kind: 'ready' } });
+  }, [resume, returning, inspecting, key]);
   useEffect(() => {
     if (!near) {
       // A jump back must not let the evicted iframe's ready status release its new queue slot.
       setLoad((current) => (current.key ? { key: '', status: { kind: 'idle' } } : current));
       return;
     }
-    if (hold) return;
+    if (hold || (lastReady.current?.key === key && rootRef.current?.querySelector('iframe[data-story-frame-iframe]')))
+      return;
     setLoad({ key, status: { kind: 'queued' } });
-    const handle = queue.enqueue(() => setLoad({ key, status: { kind: 'loading' } }));
+    const handle = queue.enqueue(
+      () => setLoad({ key, status: { kind: 'loading' } }),
+      () => {
+        // Yield only an uncommitted passive navigation. React unmounts it
+        // before the effect cleanup releases the slot and retries this row.
+        const frame = rootRef.current?.querySelector<HTMLIFrameElement>('iframe[data-story-frame-iframe]');
+        if (frame?.contentDocument?.URL !== 'about:blank') return;
+        setLoad({ key, status: { kind: 'queued' } });
+        setAttempt((n) => n + 1);
+      },
+    );
     handleRef.current = handle;
     return () => {
       handle.release();
       handleRef.current = null;
     };
-  }, [near, hold, queue, key]);
+  }, [near, hold, queue, key, attempt]);
   // Refresh a reviewed story ahead of passive replacements. A second
   // edit can arrive with an entire overview still waiting for its turn.
   const reviewing = !!refresh.previous && requireReal;
@@ -358,8 +395,9 @@ export function StoryFrame({
     if (!near || hold) return;
     handleRef.current?.prioritize(
       focused ? 'focus' : slot || touring || reviewing ? 'adjacent' : photo?.zoomTarget ? 'zoom' : 'visible',
+      live,
     );
-  }, [focused, touring, reviewing, slot, near, hold, key, queue, photo?.zoomTarget]);
+  }, [focused, touring, reviewing, slot, near, hold, key, queue, photo?.zoomTarget, live, attempt]);
 
   useEffect(() => {
     if (status.kind === 'ready' || status.kind === 'missing' || status.kind === 'error') handleRef.current?.release();
@@ -542,6 +580,25 @@ export function StoryFrame({
   const titles = storyFrameTitles(storyId, story);
   const bodyHeight = storyBodyHeight(height, measured ?? photo?.height ?? estimatedHeight ?? measurement?.height);
   const ready = status.kind === 'ready';
+  // Keep the actual keyed document in its stage while the other playback
+  // mode boots. A paused story may have no compatible photo at this zoom.
+  const toggleLive = (next: boolean) => {
+    if (next === live) return;
+    const outgoing =
+      ready && iframeElement?.contentDocument?.URL === src
+        ? { key, src, size, height: bodyHeight }
+        : refresh.previous?.playbackTarget === src
+          ? refresh.previous
+          : undefined;
+    if (itemId && outgoing) {
+      // A second click before readiness supersedes the pending boot.
+      // Never give the incoming iframe the outgoing node's key.
+      const playbackTarget = storyFrameUrl(storyId, { live: next, base: document.baseURI, viewport, globals });
+      setRefresh(({ serial }) => ({ serial: serial + 1, previous: { ...outgoing, playbackTarget } }));
+    }
+    playback(next);
+    onLiveChange?.(next);
+  };
   const [unconfirmed, setUnconfirmed] = useState(false);
   useLayoutEffect(() => {
     setUnconfirmed(false);
@@ -552,7 +609,7 @@ export function StoryFrame({
   const reloadLive = () => {
     const doc = iframeElement?.contentDocument;
     if (!live || !unconfirmed || !doc || doc.URL !== src) return;
-    scroll.current = { storyId, restore: rememberPlaybackScroll(doc) };
+    scroll.current = { size, restore: rememberPlaybackScroll(doc) };
     retry();
   };
 
@@ -573,6 +630,23 @@ export function StoryFrame({
     iframeElement.addEventListener(FROZEN_UPDATE, update);
     return () => iframeElement.removeEventListener(FROZEN_UPDATE, update);
   }, [mounted, live, iframeElement, ready, key, src, size, bodyHeight, itemId, acceptUpdate]);
+  const resizing =
+    near &&
+    !ready &&
+    !slot &&
+    !parkOverview &&
+    !photo?.photo &&
+    last?.storyId === storyId &&
+    last.live === live &&
+    last.globals === globals &&
+    last.src !== src
+      ? last
+      : undefined;
+  useLayoutEffect(() => {
+    if (ready) lastReady.current = { key, src, storyId, width, height: bodyHeight, live, globals };
+    else if (!resizing) lastReady.current = undefined;
+  }, [ready, resizing, key, src, storyId, width, bodyHeight, live, globals]);
+
   const previous = refresh.previous;
   // A parked host can temporarily be the inert handoff surface during
   // decorator teardown. Keep only its existing visible cover, never a boot.
@@ -582,7 +656,8 @@ export function StoryFrame({
     (near || handingOff) &&
     !failed &&
     !ready &&
-    previous?.src === src &&
+    previous &&
+    (previous.playbackTarget ?? previous.src) === src &&
     previous.size === size &&
     previous.height === bodyHeight
       ? previous
@@ -591,49 +666,56 @@ export function StoryFrame({
     if (previous && !retiring)
       setRefresh((current) => (current.previous === previous ? { serial: current.serial } : current));
   }, [previous, retiring]);
-  const overview = !ready && !failed && !retiring ? photo?.photo : undefined;
+  const outgoingFrame = resizing ?? retiring;
+  const overview = !ready && !failed && !outgoingFrame ? photo?.photo : undefined;
   const outgoing = photo?.previous;
   const prior =
-    visible && near && !failed && !ready && !retiring && !parkOverview && !live && !inspecting ? outgoing : undefined;
+    visible && near && !failed && !ready && !outgoingFrame && !parkOverview && !live && !inspecting
+      ? outgoing
+      : undefined;
   useLayoutEffect(() => {
     if (outgoing && !prior) outgoing.done();
   }, [outgoing, prior]);
   const cover = useProfileCover(
     overview,
     key,
-    visible && !parkOverview && !live && !ready && !failed && !retiring && !prior,
+    visible && !parkOverview && !live && !ready && !failed && !outgoingFrame && !prior,
   );
   const layer = overview ?? prior?.photo ?? cover?.photo;
-  covered.current = !!layer || !!refresh.previous;
+  covered.current = !!layer || !!refresh.previous || !!resizing;
   const incomingPhoto = preparing ? target : overview;
   const renderKey = overlay && signedGeometry?.levels[0]?.key;
   // A declared height, this exact document's last measurement, or compatible signed
   // CSS dimensions can stand in for pixels. Never turn a loose viewport estimate into
   // a rectangle that would promise the wrong size, or cover a usable foreground layer.
   const exactHeight = height ?? measured ?? signedGeometry?.height;
-  const placeholder = !!itemId && !live && !ready && !failed && !retiring && !layer && exactHeight === bodyHeight;
+  const placeholder = !!itemId && !live && !ready && !failed && !outgoingFrame && !layer && exactHeight === bodyHeight;
   useLayoutEffect(() => {
-    if (!near || failed || scroll.current?.storyId !== storyId) scroll.current = null;
+    if (!near || failed || scroll.current?.size !== size) scroll.current = null;
     if (ready && scroll.current && iframeElement?.contentDocument && iframeElement.src === src) {
       scroll.current.restore(iframeElement.contentDocument);
       scroll.current = null;
     }
-  }, [storyId, near, failed, ready, iframeElement, src]);
+  }, [size, near, failed, ready, iframeElement, src]);
   useLayoutEffect(() => {
-    if (!iframeElement || !inspecting) return;
+    if (!iframeElement || (!inspecting && !retiring?.playbackTarget)) return;
     iframeElement.inert = true;
     return () => {
       iframeElement.inert = false;
     };
-  }, [iframeElement, inspecting]);
+  }, [iframeElement, inspecting, retiring?.playbackTarget]);
+  // Inspection cleanup can make the old document interactive again.
+  useLayoutEffect(() => {
+    rootRef.current?.querySelector('[data-story-frame-retained]')?.setAttribute('inert', '');
+  }, [outgoingFrame?.key, iframeElement, inspecting]);
   return (
     <div
       ref={rootRef}
-      data-colab-paused-return={canRemember && recent ? '' : undefined}
+      data-colab-paused-return={canRemember && recent ? (recent === 'detail' ? 'detail' : '') : undefined}
       data-colab-in-view={visible ? '' : undefined}
       data-colab-placeholder={placeholder ? '' : undefined}
       data-colab-paint={
-        prior || retiring || cover ? 'updating' : ready || overview ? 'ready' : failed ? 'error' : 'pending'
+        prior || outgoingFrame || cover ? 'updating' : ready || overview ? 'ready' : failed ? 'error' : 'pending'
       }
       onFocusCapture={() => setKeyboardFocus(true)}
       onBlurCapture={(event) => {
@@ -645,8 +727,9 @@ export function StoryFrame({
         title={titles.short}
         fullTitle={titles.full}
         href={storyManagerUrl(storyId, document.baseURI)}
-        width={width}
-        bodyHeight={bodyHeight}
+        width={resizing?.width ?? width}
+        bodyHeight={resizing?.height ?? height ?? cover?.photo.row.height ?? bodyHeight}
+        retaining={!!resizing}
         note={note}
         live={live}
         inspecting={inspecting}
@@ -686,15 +769,22 @@ export function StoryFrame({
           cover && <PhotoLayer key={cover.photo.row.levels[0]!.key} photo={cover.photo} dpr={cover.dpr} previous />,
           prior && <PhotoLayer key="style" photo={prior.photo} previous />,
         ]}
-        {retiring && (
+        {outgoingFrame && (
           <iframe
-            key={retiring.key}
-            src={retiring.src}
+            key={outgoingFrame.key}
+            src={outgoingFrame.src}
             aria-hidden
             tabIndex={-1}
-            data-colab-retiring=""
+            data-colab-retiring={retiring ? '' : undefined}
+            data-story-frame-retained=""
             title={titles.full}
-            style={{ position: 'absolute', inset: 0, visibility: 'visible', pointerEvents: 'none' }}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              visibility: 'visible',
+              pointerEvents: 'none',
+              filter: resizing ? 'saturate(0.35)' : undefined,
+            }}
             ref={(el) => {
               if (el) {
                 el.inert = true;
@@ -703,7 +793,12 @@ export function StoryFrame({
             }}
           />
         )}
-        {(retiring || prior || cover) && (
+        {retiring?.playbackTarget && (
+          <span role="status" style={{ position: 'absolute', clipPath: 'inset(50%)', pointerEvents: 'none' }}>
+            {live ? 'Starting Live…' : 'Pausing…'}
+          </span>
+        )}
+        {((retiring && !retiring.playbackTarget) || prior || cover) && (
           <span
             role="status"
             style={{
@@ -730,6 +825,21 @@ export function StoryFrame({
             src={src}
             title={titles.full}
             data-story-frame-iframe=""
+            aria-hidden={!ready || undefined}
+            style={
+              resizing
+                ? {
+                    position: 'absolute',
+                    inset: 0,
+                    width,
+                    height: bodyHeight,
+                    visibility: 'hidden',
+                    pointerEvents: 'none',
+                  }
+                : retiring?.playbackTarget
+                  ? { visibility: 'visible', pointerEvents: 'none' }
+                  : undefined
+            }
             tabIndex={live && ready && !inspecting ? undefined : -1}
           />
         )}

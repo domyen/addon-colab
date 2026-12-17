@@ -600,6 +600,26 @@ describe('threads', () => {
     );
   });
 
+  it('retries only the submitted reply id, even when another message has the same text', async () => {
+    const { thread } = await store.addThread({
+      collectionId: 'board',
+      thread: { author: 'user', body: 'Check', anchor: elementAnchor },
+    });
+    const request = {
+      collectionId: 'board',
+      threadId: thread.id,
+      replyId: 'reply-123456789abc',
+      reply: { author: 'user' as const, body: 'Same' },
+    };
+    const first = await store.addReply(request);
+    tick();
+    expect(await store.addReply(request)).toEqual(first);
+    await expectStoreError(store.addReply({ ...request, reply: { ...request.reply, body: 'Other' } }), 'CONFLICT');
+    await expectStoreError(store.addReply({ ...request, replyId: 'bad' }), 'INVALID_INPUT');
+    const second = await store.addReply({ ...request, replyId: 'reply-123456789abd' });
+    expect(second.thread.replies).toEqual([first.reply, second.reply]);
+  });
+
   it('adds a thread, replies, resolves, reopens and deletes', async () => {
     tick();
     const { thread } = await store.addThread({

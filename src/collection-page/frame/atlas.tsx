@@ -198,11 +198,27 @@ export function useOverview() {
     const changed = () => {
       if (requested !== mediaKey()) flushSync(refresh);
     };
+    // Moving displays need not resize the canvas. Some embedded browsers
+    // also change devicePixelRatio silently, without a media query event.
+    let ratio = devicePixelRatio;
+    let resolution = matchMedia(`(resolution: ${ratio}dppx)`);
+    const checkRatio = () => {
+      if (ratio === devicePixelRatio) return;
+      ratio = devicePixelRatio;
+      resolution.removeEventListener('change', checkRatio);
+      resolution = matchMedia(`(resolution: ${ratio}dppx)`);
+      resolution.addEventListener('change', checkRatio);
+      changed();
+    };
+    resolution.addEventListener('change', checkRatio);
+    const timer = window.setInterval(checkRatio, 250);
     window.addEventListener('resize', changed);
     media.addEventListener('change', changed);
     scheme.addEventListener('change', changed);
     return () => {
       alive = false;
+      window.clearInterval(timer);
+      resolution.removeEventListener('change', checkRatio);
       window.removeEventListener('resize', changed);
       media.removeEventListener('change', changed);
       scheme.removeEventListener('change', changed);
@@ -214,6 +230,9 @@ export function useOverview() {
 // compositor offsets never change frame or pin coordinates.
 export function overviewFrame(src: string, width: number) {
   if (index && unchanged()) return matchingFootprint(index.rows, location.origin, src, width);
+}
+export function regionalOverview() {
+  return index?.largeDecodedCache === true && index.regionalDetail === true;
 }
 type Photo = {
   row: Row;
@@ -269,7 +288,7 @@ function prepareCover(row: Row, level: Level, signal: AbortSignal) {
           await image.decode();
           if (signal.aborted || !unchanged() || !row.levels.includes(level)) return;
           const key = coverKey(level);
-          decoded.store(key, image, bytes, true);
+          decoded.store(key, image, bytes, true, index?.largeDecodedCache ? undefined : level.key);
           decoded.release(key);
           stored = true;
         } finally {
@@ -286,9 +305,34 @@ function prepareCover(row: Row, level: Level, signal: AbortSignal) {
 // Keep painted projections through a pan. Foreground requests can reclaim
 // idle leases with a compatible cover when the ordinary LRU runs out.
 const idleProjections = new Set<() => void>();
-function reservePixels(bytes: number, optional: boolean) {
+function reservePixels(bytes: number, optional: boolean, distanceFloor = -Infinity) {
   if (decoded.reserve(bytes, optional)) return true;
   if (optional) return false;
+  // Keep the closest sharp layers, especially compound strip surfaces.
+  // Insertion order alone can evict the very next returning tile.
+  if (!index?.largeDecodedCache) {
+    // A parked page can share the same source as an active page. Give
+    // up the parked lease first. Never trade a nearer layer for a guess.
+    const entries = [...leadEntries].filter((e) => e.canCompact());
+    const byDistance = entries.map((e) => {
+      const v = e.root.getBoundingClientRect(),
+        b = e.frame.getBoundingClientRect();
+      return {
+        e,
+        d: e.row.band
+          ? -1
+          : e.root.closest('[data-colab-parked]')
+            ? Infinity
+            : Math.max(v.left - b.right, b.left - v.right, v.top - b.bottom, b.top - v.bottom),
+      };
+    });
+    for (const { e, d } of byDistance.sort((a, b) => b.d - a.d)) {
+      if (d <= distanceFloor) break;
+      e.releaseIdle();
+      if (decoded.reserve(bytes)) return true;
+    }
+    return false;
+  }
   for (const release of idleProjections) {
     release();
     if (decoded.reserve(bytes)) return true;
@@ -300,28 +344,35 @@ async function decode(
   signal: AbortSignal,
   overview: boolean,
   lead = false,
+  cached?: { blob: Blob; distance: number },
 ) {
   const bytes = level.cols * level.rows * 4;
-  if (!reservePixels(bytes, lead)) throw Error();
+  // Keep the 50px viewport buffer. Farther out, use a smaller margin
+  // between offscreen candidates so a nearer return can decode before entry.
+  if (!reservePixels(bytes, lead, cached && Math.max(50, cached.distance + 8))) throw Error();
   const image = new Image();
   try {
     const fetchImage = () =>
-      cache.read(level.key, async () => {
-        const res = await fetch(path, {
-          method: 'POST',
-          headers: headers(level.key),
-          mode: 'same-origin',
-          credentials: 'omit',
-          cache: 'no-store',
-          redirect: 'error',
-          signal: lead ? AbortSignal.any([signal, AbortSignal.timeout(1000)]) : AbortSignal.timeout(8500),
-        });
-        if (!res.ok || res.headers.get('Content-Type') !== 'image/png') throw Error();
-        const blob = await res.blob();
-        if (lead && blob.size > 128 * 1024) throw Error('over preview byte limit');
-        return blob;
-      });
-    const blob = await (lead ? fetchImage() : requests.run(signal, fetchImage));
+      cache.read(
+        level.key,
+        async (owners) => {
+          const res = await fetch(path, {
+            method: 'POST',
+            headers: headers(level.key),
+            mode: 'same-origin',
+            credentials: 'omit',
+            cache: 'no-store',
+            redirect: 'error',
+            signal: AbortSignal.any([owners, AbortSignal.timeout(lead ? 1000 : 8500)]),
+          });
+          if (!res.ok || res.headers.get('Content-Type') !== 'image/png') throw Error();
+          const blob = await res.blob();
+          if (lead && blob.size > 128 * 1024) throw Error('over preview byte limit');
+          return blob;
+        },
+        signal,
+      );
+    const blob = cached?.blob ?? (await (lead ? fetchImage() : requests.run(signal, fetchImage)));
     if (signal.aborted) throw Error();
     const load = async () => {
       image.src = URL.createObjectURL(blob);
@@ -329,7 +380,7 @@ async function decode(
       if (signal.aborted || !unchanged() || level.cols !== image.naturalWidth || level.rows !== image.naturalHeight)
         throw Error();
     };
-    await (lead ? load() : work.run(signal, load));
+    await (lead || cached ? load() : work.run(signal, load));
 
     if (signal.aborted || !unchanged()) throw Error();
     return decoded.store(level.key, image, bytes, overview);
@@ -360,7 +411,17 @@ const dormant = { wake: false };
 const updates = new Map<(hitsOnly?: boolean) => void, Element>();
 let task = 0;
 const observers = new Map<Element, { count: number; observer: MutationObserver }>();
-type LeadEntry = { root: Element; frame: HTMLElement; row: Row; sync: (hitsOnly?: boolean) => void };
+type LeadEntry = {
+  root: Element;
+  frame: HTMLElement;
+  row: Row;
+  sync: (hitsOnly?: boolean) => void;
+  releaseIdle: () => void;
+  canCompact: () => boolean;
+  compacted: () => Level | undefined;
+  signal: AbortSignal;
+  restore: () => void;
+};
 const leadEntries = new Set<LeadEntry>();
 const leadPosition = new WeakMap<Element, { x: number; z: number; direction: number }>();
 let leadTimer: ReturnType<typeof setTimeout> | undefined;
@@ -438,7 +499,69 @@ function warmLeadingPreview(root: Element, remaining = 0, slots = 16) {
         warmLeadingPreview(root, left, slots - 1);
     });
 }
+// At the ordinary budget the full row can exceed the decoded cache.
+// Restore only an already verified, compressed hit at the identical zoom.
+// No fetch or document boot. One decode at a time uses the normal budget.
+let warming = false;
+function warmReturn(root: Element, slots = 3) {
+  if (
+    warming ||
+    index?.largeDecodedCache ||
+    !unchanged() ||
+    root.hasAttribute('data-colab-tour-mode') ||
+    root.closest('[inert],[data-colab-parked]')
+  )
+    return;
+  const v = root.getBoundingClientRect();
+  let best: { e: LeadEntry; level: Level; blob: Blob; distance: number } | undefined;
+  for (const e of leadEntries) {
+    if (e.root !== root) continue;
+    const level = e.compacted();
+    if (!level || !e.row.levels.includes(level)) continue;
+    const blob = cache.peek(level.key);
+    if (!blob || level.rows * level.cols * 4 > 12 * 1024 * 1024) continue;
+    const b = e.frame.getBoundingClientRect();
+    const distance = Math.max(v.left - b.right, b.left - v.right);
+    if (
+      b.bottom <= v.top ||
+      b.top >= v.bottom ||
+      distance > v.width * 1.3 ||
+      Math.abs(b.width / e.frame.offsetWidth - level.zoom) > 0.00025 ||
+      (best && distance >= best.distance)
+    )
+      continue;
+    best = { e, level, blob, distance };
+  }
+  if (!best) return;
+  const { e, level } = best;
+  warming = true;
+  void decode(level, e.signal, false, false, best)
+    .then(() => {
+      try {
+        if (!e.signal.aborted && unchanged() && e.row.levels.includes(level) && e.compacted() === level) e.restore();
+      } finally {
+        decoded.release(level.key);
+      }
+    })
+    .then(
+      () => {
+        warming = false;
+        if (slots > 1) warmReturn(root, slots - 1);
+      },
+      () => {
+        warming = false;
+      },
+    );
+}
+let returnScheduled = false;
 function queueLeadingPreview(root: Element) {
+  if (index && !index.largeDecodedCache && !returnScheduled) {
+    returnScheduled = true;
+    requestAnimationFrame(() => {
+      returnScheduled = false;
+      warmReturn(root);
+    });
+  }
   if (!index?.largeDecodedCache) return;
   leadOwner = root;
   if (leadTimer) return;
@@ -808,7 +931,20 @@ export function usePhoto(
     };
     const release = observe(root);
     updates.set(sync, root);
-    const leadEntry = { root, frame: el, row, sync };
+    const leadEntry = {
+      root,
+      frame: el,
+      row,
+      sync,
+      releaseIdle,
+      signal: lifetime.signal,
+      canCompact: () => !!photo && photo.cacheKey === photo.level.key && !superseded && !intent.current,
+      compacted: () =>
+        photo && photo.cacheKey !== photo.level.key && !superseded && !loading ? photo.level : undefined,
+      restore: () => {
+        if (!superseded && reuse()) present(intent.current);
+      },
+    };
     leadEntries.add(leadEntry);
     const expired = (style = false) => {
       if (index && (!key || row.levels.some((l) => l.key === key)) && (!photo || row.levels.includes(photo.level)))
@@ -869,17 +1005,30 @@ export function usePhoto(
 // separate from the new row: no signature, hit target or comment identity
 // transfers. Released strips and the base share the existing pixel budget.
 export function useProfileCover(photo: Photo | undefined, identity: string, eligible: boolean) {
-  const [held, set] = useState<{ photo: Photo; identity: string; dpr: number }>();
+  type Presentation = { photo: Photo; identity: string; dpr: number };
+  const [held, set] = useState<Presentation>();
+  const painted = React.useRef<Presentation>();
+  // An unrelated render may run between a silent DPR change and its
+  // notification. Reuse the same mounted layer as an inert cover now.
+  const prior = painted.current;
+  const early =
+    !held && !photo && eligible && prior?.identity === identity && index?.rows.includes(prior.photo.row) && !unchanged()
+      ? prior
+      : undefined;
   useLayoutEffect(() => {
-    if (!photo || !eligible || held) return;
+    painted.current = undefined;
+    if (early && decoded.acquire(early.photo.cacheKey)) set(early);
+    if (!photo || !eligible || held || !index) return;
+    const current = { photo, identity, dpr: index.dpr };
+    painted.current = current;
     const hold = () => {
-      if (index?.rows.includes(photo.row) && decoded.acquire(photo.cacheKey)) set({ photo, identity, dpr: index.dpr });
+      if (index?.rows.includes(photo.row) && decoded.acquire(photo.cacheKey)) set(current);
     };
     beforeChange.add(hold);
     return () => {
       beforeChange.delete(hold);
     };
-  }, [photo, eligible, identity, held]);
+  }, [photo, eligible, identity, held, early]);
   useLayoutEffect(() => {
     if (!held) return;
     const clear = () => set(undefined);
@@ -902,6 +1051,7 @@ export function useProfileCover(photo: Photo | undefined, identity: string, elig
   useLayoutEffect(() => {
     if (held && !current) set(undefined);
   }, [held, current]);
+  if (early) return { ...early, done: () => {} };
   return current && { ...current, done: () => set((value) => (value === current ? undefined : value)) };
 }
 type SharpStrip = { strip: NativeStrip; url: string };
