@@ -13,3 +13,7 @@ chromatic-diagnostics.json
 .sb-*/
 
 output/playwright/
+
+# Vitest browser mode failure screenshots and attachments
+.vitest/
+__screenshots__/

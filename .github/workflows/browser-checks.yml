@@ -1,0 +1,82 @@
+# Runs the browser checks that are reliable enough to gate on (issue #4).
+#
+# This is the first set from the proposal on #4: the 18 scripts that passed every full local run
+# during the 0.6.0 release, about two minutes of checks. Add a script to CHECKS once it passes
+# reliably; the rest still run locally with `pnpm check:browser`.
+#
+# Each entry is matched against the script names as `collection-<name>.mjs`, so it picks exactly one
+# script (a bare word such as `inspect` would also pick live-inspect and title-inspection).
+#
+# Setup the checks need:
+# - CHROME: check-lib.mjs defaults to the macOS path. ubuntu-latest has Google Chrome installed.
+# - COLAB_GUIDANCE=1 and `pnpm build` first: without them guidance and tour exit 0 without checking.
+
+name: Browser checks
+
+on: push
+
+permissions: {}
+
+concurrency:
+  group: browser-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser-checks:
+    name: Run browser checks
+    runs-on: ubuntu-latest
+    if: "!contains(github.event.head_commit.message, 'ci skip') && !contains(github.event.head_commit.message, 'skip ci')"
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      CHECKS: >-
+        add comment-handoff edit external frame-geometry frame-links gestures guidance inspect
+        layout live-inspect live-zoom new-from-story paused return sidebar-count sidebar-icon tour
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Use Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The guidance and tour checks run the built guide CLI from dist.
+      - name: Build addon
+        run: pnpm build
+
+      - name: Find Chrome
+        run: |
+          chrome="$(command -v google-chrome || command -v google-chrome-stable)"
+          "$chrome" --version
+          echo "CHROME=$chrome" >> "$GITHUB_ENV"
+
+      - name: Run browser checks
+        env:
+          COLAB_GUIDANCE: '1'
+          # The runner writes screenshots and other output to a folder under TMPDIR.
+          TMPDIR: ${{ runner.temp }}/browser-checks
+        run: |
+          mkdir -p "$TMPDIR"
+          filters=()
+          for name in $CHECKS; do filters+=("collection-$name.mjs"); done
+          pnpm check:browser "${filters[@]}"
+
+      - name: Upload check output
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-checks-output
+          path: ${{ runner.temp }}/browser-checks
+          if-no-files-found: ignore
+          retention-days: 7
