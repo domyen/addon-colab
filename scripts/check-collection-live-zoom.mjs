@@ -90,6 +90,21 @@ try {
   let at = centre(s.iframe);
   let r = await wheelAt(at, 'Meta');
   check('Cmd+wheel over a paused story zooms the canvas around the pointer', zoomedAround(r, at), r);
+  // Test the zoom invalidation boundary directly rather than gating on machine-dependent timings.
+  const inverse = await preview.locator('[data-colab-canvas]').evaluate((canvas) => {
+    const read = (selector) =>
+      Number(getComputedStyle(canvas.querySelector(selector)).getPropertyValue('--colab-unzoom'));
+    return {
+      title: read('[data-story-frame-title]'),
+      button: read('[data-colab-canvas-controls] button'),
+      resize: read('[data-colab-width-handle]'),
+    };
+  });
+  check(
+    'inverse zoom reaches resize handles but stops before story titles and fixed buttons',
+    inverse.title === 1 && inverse.button === 1 && Math.abs(inverse.resize * r.after.zoom - 1) < 1e-4,
+    inverse,
+  );
   await preview.locator('[data-colab-zoom="reset"]').click();
   await page.waitForTimeout(300);
 

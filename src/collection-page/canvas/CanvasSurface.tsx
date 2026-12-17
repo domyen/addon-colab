@@ -163,6 +163,9 @@ const Root = styled.div(({ theme }) => ({
   '&[data-selecting] iframe, &[data-interacting] iframe, &[data-panning] iframe, &[data-space] iframe': {
     pointerEvents: 'none',
   },
+  // Never propagate the per-frame inverse zoom into story headers or fixed controls.
+  // They don't counter-scale. Pins, resize handles and overlays still inherit it.
+  [`& [data-story-frame] > header, & ${CONTROLS}`]: { '--colab-unzoom': '1' },
   [`& ${CONTROLS}[data-colab-covered]`]: { opacity: 0, pointerEvents: 'none' },
 }));
 
