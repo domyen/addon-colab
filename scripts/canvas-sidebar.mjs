@@ -7,7 +7,7 @@ import { film, out } from './canvas-film.mjs';
 export async function sidebar(browser, fixture) {
   const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme: 'dark' });
   try {
-    const { requests, errors } = await install(page, fixture, { zoom: 0.26 });
+    const { requests, errors } = await install(page, fixture, { zoom: 0.26, paused: true });
     const [a, b, c, d, e] = keys;
     const root = page.frameLocator('#storybook-preview-iframe');
     const active = (k) => root.locator('[data-colab-kept="' + k + '"]:not([inert]) [data-colab-canvas]');

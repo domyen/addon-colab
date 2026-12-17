@@ -16,6 +16,10 @@ export function installParking(w: Window & typeof globalThis) {
     return;
 
   const doc = w.document;
+  const canvas = frame.closest('[data-story-frame-root]');
+  const owner = frame.closest('[data-story-frame]');
+  const lease = owner?.parentElement;
+  const auto = params.get('embed') === 'true' && owner?.hasAttribute('data-colab-auto-live');
   const raf = w.requestAnimationFrame.bind(w),
     caf = w.cancelAnimationFrame.bind(w);
   const later = w.setTimeout.bind(w),
@@ -90,8 +94,20 @@ export function installParking(w: Window & typeof globalThis) {
   };
   const animations: Animation[] = [];
   const playing = new Map<HTMLMediaElement, string>();
+  let pressedDuringMotion = false;
   const update = () => {
-    const next = host.hasAttribute('data-colab-parked') || frame.hasAttribute('data-story-frame-retained');
+    const moving = !!auto && !!canvas?.hasAttribute('data-colab-camera-moving');
+    if (!moving) pressedDuringMotion = false;
+    // Keep the last actual pixels and the same connected document. Only quiesce a
+    // passive, already-painted Auto preview, never boot, editing or manual Play.
+    const idlePreview =
+      moving &&
+      !pressedDuringMotion &&
+      frame.getAttribute('aria-hidden') !== 'true' &&
+      !lease?.hasAttribute('data-colab-motion-protected') &&
+      frame.ownerDocument.activeElement !== frame;
+    const next =
+      host.hasAttribute('data-colab-parked') || frame.hasAttribute('data-story-frame-retained') || idlePreview;
     if (next === parked) return;
     parked = next;
     if (parked) {
@@ -133,9 +149,36 @@ export function installParking(w: Window & typeof globalThis) {
     }
   };
   const observer = new w.MutationObserver(update);
-  observer.observe(frame, { attributes: true, attributeFilter: ['data-story-frame-retained'] });
+  observer.observe(frame, {
+    attributes: true,
+    attributeFilter: auto ? ['data-story-frame-retained', 'aria-hidden'] : ['data-story-frame-retained'],
+  });
   observer.observe(host, { attributes: true, attributeFilter: ['data-colab-parked'] });
-  w.addEventListener('pagehide', () => observer.disconnect(), { once: true });
+  // If a real input event lands before the settle microtask, resume the passive
+  // preview synchronously without swallowing that event or taking back its focus.
+  const engage = (event: Event) => {
+    if (!event.isTrusted || (event.type === 'pointerdown' && (event as PointerEvent).button !== 0)) return;
+    if (!canvas?.hasAttribute('data-colab-camera-moving')) return;
+    pressedDuringMotion = true;
+    update();
+  };
+  if (auto && canvas && lease) {
+    observer.observe(canvas, { attributes: true, attributeFilter: ['data-colab-camera-moving'] });
+    observer.observe(lease, { attributes: true, attributeFilter: ['data-colab-motion-protected'] });
+    w.addEventListener('focus', engage, true);
+    w.addEventListener('pointerdown', engage, true);
+  }
+  w.addEventListener(
+    'pagehide',
+    () => {
+      observer.disconnect();
+      if (auto) {
+        w.removeEventListener('focus', engage, true);
+        w.removeEventListener('pointerdown', engage, true);
+      }
+    },
+    { once: true },
+  );
   update();
 }
 export const PARK_LIVE_SCRIPT = `<script data-colab-park-live>(${String(installParking)})(window);</script>`;

@@ -1,5 +1,14 @@
 // Run with pnpm check:browser collection-gestures. Real mouse/keyboard input across document boundaries.
-import { check, COLLECTION_URL, done, launch, STORIES, waitForCollection, writeCollection } from './collection-lib.mjs';
+import {
+  savedPaused,
+  check,
+  COLLECTION_URL,
+  done,
+  launch,
+  STORIES,
+  waitForCollection,
+  writeCollection,
+} from './collection-lib.mjs';
 
 await writeCollection({ storyIds: [STORIES[0]], view: 'canvas' });
 const { browser, page, errors } = await launch({ dpr: 1, width: 1440, height: 900 });
@@ -48,6 +57,7 @@ async function drag(name, button = 'left') {
   );
 }
 try {
+  await savedPaused(page);
   await page.goto(COLLECTION_URL);
   await waitForCollection(page, 1);
   await root.locator('iframe[data-story-frame-open]').waitFor();

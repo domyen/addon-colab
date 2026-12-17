@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { SB, launch, readCollection, writeCollection } from './collection-lib.mjs';
+import { savedPaused, SB, launch, readCollection, writeCollection } from './collection-lib.mjs';
 
 if (process.env.COLAB_GUIDANCE !== '1') {
   console.log('Skipping local guidance without COLAB_GUIDANCE=1');
@@ -24,6 +24,7 @@ try {
     new URL(route.request().url()).origin === SB ? route.continue() : route.abort(),
   );
   const before = await writeCollection({ storyIds: ['example-page--logged-out', 'example-page--logged-out'] });
+  await savedPaused(page);
   const preview = page.frameLocator('#storybook-preview-iframe');
   await page.goto(SB + '/?path=/story/example-button--primary');
   await preview.getByRole('button', { name: 'Button', exact: true }).waitFor();

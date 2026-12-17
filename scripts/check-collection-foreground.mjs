@@ -1,6 +1,6 @@
 // SIZE-01 / RET-05. Hold a pending navigation across the next foreground action.
 import assert from 'node:assert/strict';
-import { COLLECTION_URL, launch, SB } from './collection-lib.mjs';
+import { savedPaused, COLLECTION_URL, launch, SB } from './collection-lib.mjs';
 import { writeCommentCollection } from './comments-lib.mjs';
 
 const items = ['inner-scroll', 'tall-list'].map((name, n) => ({
@@ -56,6 +56,7 @@ for (const mode of ['size', 'queue']) {
         new Promise((_, reject) => timer.addEventListener('abort', () => reject(Error('navigation not held')))),
       ]);
     };
+    await savedPaused(page);
     await page.goto(COLLECTION_URL, { waitUntil: 'domcontentloaded' });
     await ready.waitFor();
     const original = await ready.elementHandle();

@@ -1,7 +1,7 @@
 /* global console, setTimeout */
 // One real paused→Live replacement, with inspection still owning input.
 import assert from 'node:assert/strict';
-import { COLLECTION_URL, launch, readCollection, waitForCollection } from './collection-lib.mjs';
+import { savedPaused, COLLECTION_URL, launch, readCollection, waitForCollection } from './collection-lib.mjs';
 import { writeCommentCollection } from './comments-lib.mjs';
 const items = ['a', 'b'].map((id, i) => ({
   id,
@@ -19,6 +19,7 @@ const frame = (id) => item(id).locator('iframe[data-story-frame-iframe]');
 const cam = () => root.locator('[data-view=canvas]').evaluate((el) => el.style.transform);
 const ready = (id) => item(id).locator('[data-story-frame-live][data-story-frame-status=ready]').waitFor();
 try {
+  await savedPaused(page);
   await page.goto(COLLECTION_URL);
   await waitForCollection(page, 2);
   await root.locator('iframe[data-story-frame-open]').nth(1).waitFor();
@@ -29,15 +30,19 @@ try {
   const other = await frame('b').elementHandle();
   await frame('a').evaluate((el) => el.contentWindow.scrollTo(0, 410));
   await page.waitForTimeout(100);
+  const comments = doc.locator('[data-colab-comments-toggle]');
+  await comments.click();
   const box = await frame('a').boundingBox();
-  await page.mouse.dblclick(box.x + 165, box.y + 108);
+  await page.mouse.click(box.x + 165, box.y + 108);
   const composer = doc.locator('[data-colab-draft] textarea');
   await composer.waitFor();
   assert(await composer.evaluate((el) => el.ownerDocument.activeElement === el));
   assert.equal(await root.locator('[data-story-frame-live]').count(), 0);
   await doc.getByRole('button', { name: 'Cancel', exact: true }).click();
   await item('a').locator('[data-story-frame-iframe][data-story-frame-open]').waitFor();
-  await item('a').getByRole('button', { name: 'Live', exact: true }).click();
+  await comments.click();
+  await item('a').locator('[data-story-frame-title]').focus();
+  await page.keyboard.press('i');
   await ready('a');
   assert.equal(await root.locator('[data-inspecting]').count(), 1);
   assert.equal(await root.locator('[data-story-frame-live]').count(), 1);

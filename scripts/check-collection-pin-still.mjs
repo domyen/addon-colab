@@ -2,7 +2,7 @@ import { recordPage } from './canvas-evidence.mjs';
 // A local atlas stub serves a screenshot of the actual fixture. Both orders use the real
 // renderer, and neither branch may synthesize a click in the underlying story.
 import assert from 'node:assert/strict';
-import { COLLECTION_URL, SB, launch, readCollection } from './collection-lib.mjs';
+import { savedPaused, COLLECTION_URL, SB, launch, readCollection } from './collection-lib.mjs';
 import { writeCommentCollection } from './comments-lib.mjs';
 const storyId = 'checks-pin-point--image';
 const item = { id: 'chart', storyId, viewport: { width: 800 }, height: 600, position: { x: 0, y: 0 } };
@@ -70,6 +70,7 @@ try {
           await route.continue();
         },
       );
+      await savedPaused(page);
       await page.goto(COLLECTION_URL);
       const f = page.frameLocator('#storybook-preview-iframe');
       const photo = f.locator('[data-colab-photo]');
@@ -87,10 +88,11 @@ try {
         assert.ok(Math.abs(xy[0] - 200) < 0.1 && Math.abs(xy[1] - 450) < 0.1);
       };
       await photo.waitFor();
+      await f.locator('[data-colab-comments-toggle]').click();
       const rect = await photo.boundingBox();
       assert.equal(rect.width, 400);
       console.log('ready', postFirst ? 'post before child' : 'child before post', rect);
-      await page.mouse.dblclick(rect.x + 100, rect.y + 225);
+      await page.mouse.click(rect.x + 100, rect.y + 225);
       const edit = f.locator('[data-colab-composer="thread"]');
       await edit.fill('Review chart');
       await marker(draft, 'still draft');

@@ -42,7 +42,7 @@ try {
   const preview = page.frameLocator('#storybook-preview-iframe');
   await page.goto(COLLECTION_URL);
   await waitForCollection(page, 2);
-  await preview.locator('[data-colab-pin]').nth(1).waitFor({ state: 'attached' });
+  assert.equal(await preview.locator('[data-colab-pin]').count(), 0, 'pins are hidden until opted in');
   const guide = async (...args) => {
     const { stdout } = await promisify(execFile)(process.execPath, ['dist/guide.js', new URL(SB).port, ...args]).catch(
       (error) => error,

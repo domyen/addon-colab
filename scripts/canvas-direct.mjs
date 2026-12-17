@@ -10,7 +10,7 @@ export async function direct(browser, fixture, profile, colorScheme, index = 0) 
     const { id, storyId, width } = grid[index];
     const zoom = index > 0 && profile !== 'match' ? 0.94 : 0.523;
     const x = 45 - zoom * grid.slice(0, index).reduce((x, t) => x + t.width + 42, 0);
-    const { errors, requests } = await install(page, fixture, { profile, zoom, x });
+    const { errors, requests } = await install(page, fixture, { profile, zoom, x, paused: true });
     let live = 0;
     await page.route(
       (u) => u.pathname === '/iframe.html' && u.searchParams.get('id') === storyId && !u.searchParams.has('freeze'),

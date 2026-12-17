@@ -6,7 +6,7 @@ import { install, url, story, viewport } from './canvas-fixture.mjs';
 export async function cache(browser, fixture) {
   const page = await browser.newPage({ viewport, deviceScaleFactor: 2 });
   try {
-    const { requests, errors } = await install(page, fixture, { zoom: 0.26 });
+    const { requests, errors } = await install(page, fixture, { zoom: 0.26, paused: true });
     await page.route(
       (u) => u.pathname.endsWith('/frame/atlas.tsx'),
       async (route) => {

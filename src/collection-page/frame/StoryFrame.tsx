@@ -204,7 +204,7 @@ export function StoryFrame({
   const [live, setLive] = useState(() => liveProp || (autoPlay && !slot));
   const autoLive = autoPlay && live && !liveProp;
   const blockInput = inspecting || commenting;
-  const src = storyFrameUrl(storyId, { live, base: document.baseURI, viewport, globals });
+  const src = storyFrameUrl(storyId, { live, suppressPlay: autoLive, base: document.baseURI, viewport, globals });
 
   const [acceptUpdate] = useState(createFrozenUpdateGate);
   const [refresh, setRefresh] = useState<{
@@ -594,7 +594,7 @@ export function StoryFrame({
   // Keep the actual keyed document in its stage while the other playback
   // mode boots. A paused story may have no compatible photo at this zoom.
   const changePlayback = useCallback(
-    (next: boolean) => {
+    (next: boolean, explicit = false) => {
       if (next === live) return;
       const outgoing =
         ready && iframeElement?.contentDocument?.URL === src
@@ -605,7 +605,13 @@ export function StoryFrame({
       if (itemId && outgoing) {
         // A second click before readiness supersedes the pending boot.
         // Never give the incoming iframe the outgoing node's key.
-        const playbackTarget = storyFrameUrl(storyId, { live: next, base: document.baseURI, viewport, globals });
+        const playbackTarget = storyFrameUrl(storyId, {
+          live: next,
+          suppressPlay: !explicit && autoPlay && !liveProp,
+          base: document.baseURI,
+          viewport,
+          globals,
+        });
         setRefresh(({ serial }) => ({ serial: serial + 1, previous: { ...outgoing, playbackTarget } }));
       }
       playback(next);
@@ -624,6 +630,8 @@ export function StoryFrame({
       viewport,
       globals,
       playback,
+      autoPlay,
+      liveProp,
     ],
   );
   const previousRequest = useRef({ autoPlay, liveProp });
@@ -634,7 +642,7 @@ export function StoryFrame({
       changePlayback(liveProp || (autoPlay && !slot && !requestedTour));
   }, [autoPlay, liveProp, slot, requestedTour, changePlayback]);
   const toggleLive = (next: boolean) => {
-    changePlayback(next);
+    changePlayback(next, true);
     onLiveChange?.(next);
   };
   const [unconfirmed, setUnconfirmed] = useState(false);
@@ -752,6 +760,7 @@ export function StoryFrame({
       ref={rootRef}
       data-colab-paused-return={canRemember && recent ? (recent === 'detail' ? 'detail' : '') : undefined}
       data-colab-in-view={visible ? '' : undefined}
+      data-colab-motion-protected={focused || blockInput ? '' : undefined}
       data-colab-placeholder={placeholder ? '' : undefined}
       data-colab-paint={
         prior || outgoingFrame || cover ? 'updating' : ready || overview ? 'ready' : failed ? 'error' : 'pending'

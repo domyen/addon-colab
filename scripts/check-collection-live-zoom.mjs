@@ -84,7 +84,10 @@ try {
   await preview.locator('[data-colab-zoom="reset"]').click();
   await page.waitForTimeout(300);
 
-  // Paused (the default): the iframe lets the pointer through, so the canvas gets the wheel.
+  // Explicit Pause: retain the frozen canvas gesture case now that normal entry is Live.
+  const firstItem = preview.locator('[data-colab-item="item-0"]');
+  await firstItem.getByRole('button', { name: 'Pause', exact: true }).click();
+  await firstItem.locator('iframe[data-story-frame-open]').waitFor();
   let s = await state();
   const centre = (box) => ({ x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) });
   let at = centre(s.iframe);

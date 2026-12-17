@@ -763,7 +763,9 @@ const CollectionItem = memo(function CollectionItem({
             threads={threads}
             showAnnotations={commentMode || inspecting || frame.guided || !!draft?.agent}
             mode={(commentMode || inspecting) && !readOnly}
-            inspection={!readOnly && inspecting && !commentMode ? 'inspect' : undefined}
+            inspection={
+              readOnly || commentMode ? undefined : inspecting ? 'inspect' : frame.live ? undefined : 'select'
+            }
             draft={draft}
             openId={openThread}
             reveal={reveal}
@@ -900,6 +902,32 @@ const CollectionItem = memo(function CollectionItem({
   );
 });
 
+// Explicit playback choices belong to this tab, just like the camera. Absence is Auto.
+const playbackKey = (collectionId: string) => 'addon-colab/collection-playback/' + collectionId;
+function readPlayback(collectionId: string): Map<string, boolean> {
+  try {
+    const value: unknown = JSON.parse(sessionStorage.getItem(playbackKey(collectionId)) ?? '[]');
+    if (Array.isArray(value)) {
+      return new Map(
+        value.filter(
+          (entry): entry is [string, boolean] =>
+            Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'boolean',
+        ),
+      );
+    }
+  } catch {
+    // Private browsing and blocked storage should never prevent review.
+  }
+  return new Map();
+}
+function writePlayback(collectionId: string, choices: ReadonlyMap<string, boolean>) {
+  try {
+    if (choices.size) sessionStorage.setItem(playbackKey(collectionId), JSON.stringify([...choices]));
+    else sessionStorage.removeItem(playbackKey(collectionId));
+  } catch {
+    // Playback still responds in this document.
+  }
+}
 export function CollectionPage(props: CollectionPageProps) {
   const wait = useOverview();
   return (
@@ -922,7 +950,10 @@ function LoadedPage({
   const parked = useParked(collection.id);
   const resumed = useRef(false);
   const shown = optimistic && optimistic.base === collection ? optimistic.collection : collection;
-  const [live, setLive] = useState<Record<string, boolean>>({});
+  const [live, setLive] = useState(() => readPlayback(collection.id));
+  useEffect(() => {
+    writePlayback(collection.id, live);
+  }, [collection.id, live]);
   const [notice, setNotice] = useState<PageNoticeContent | null>(null);
   const [dropActive, setDropActive] = useState(false);
   // A story drag from the sidebar is under way (the manager says so as it starts, before it reaches
@@ -1482,7 +1513,8 @@ function LoadedPage({
         (error) => fail("Couldn't remove the story", error),
       );
     },
-    setLive: (itemId, next) => setLive((current) => ({ ...current, [itemId]: next })),
+    setLive: (itemId, next) =>
+      setLive((current) => (current.get(itemId) === next ? current : new Map(current).set(itemId, next))),
     setViewport: (itemId, choice) => {
       startReflow();
       const before = layoutNow();
@@ -1748,7 +1780,11 @@ function LoadedPage({
     pressPreview: (id, toggle, inspect, frozen) => {
       actions.current?.select(id, toggle);
       if (inspect) {
-        if (!frozen) setLive((current) => (current[id] ? current : { ...current, [id]: true }));
+        // The explicit I shortcut can inspect an already interactive Auto frame
+        // without replacing its document or running an authored play function.
+        const alreadyLive = storyFor(id)?.querySelector('[data-story-frame-live]');
+        if (!frozen && !alreadyLive)
+          setLive((current) => (current.get(id) === true ? current : new Map(current).set(id, true)));
         setInspection(id);
         setAnnouncement(
           frozen
@@ -1920,7 +1956,7 @@ function LoadedPage({
         temporaryWidth={temporary.widths.get(id)}
         temporaryCount={temporary.widths.size}
         options={options}
-        live={live[id]}
+        live={live.get(id)}
         globals={frameGlobals}
         actions={actions}
         threads={byItem.get(id)}

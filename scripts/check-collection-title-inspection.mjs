@@ -1,7 +1,7 @@
 /* global console, URL */
 // RET-05 / KEY-01. Title I toggles inspection. Test entry independently of a preceding comment or Live click.
 import assert from 'node:assert/strict';
-import { COLLECTION_URL, launch, readCollection, SB, waitForCollection } from './collection-lib.mjs';
+import { savedPaused, COLLECTION_URL, launch, readCollection, SB, waitForCollection } from './collection-lib.mjs';
 import { writeCommentCollection } from './comments-lib.mjs';
 
 await writeCommentCollection({
@@ -38,6 +38,7 @@ async function pressI() {
 }
 
 try {
+  await savedPaused(page);
   await page.goto(COLLECTION_URL);
   await waitForCollection(page, 1);
   await paused.waitFor();
@@ -58,12 +59,14 @@ try {
   await item.getByRole('button', { name: 'Pause', exact: true }).click();
   await paused.waitFor();
   const original = await paused.elementHandle();
+  const comments = doc.locator('[data-colab-comments-toggle]');
+  await comments.click();
   const box = await paused.contentFrame().getByRole('button', { name: 'Open item 1', exact: true }).boundingBox();
-  await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await draft.locator('textarea').waitFor();
   await draft.getByRole('button', { name: 'Cancel', exact: true }).click();
   await draft.waitFor({ state: 'detached' });
-  await inspecting.waitFor();
+  await comments.click();
   await paused.waitFor();
   assert(await original.evaluate((el) => el.isConnected && el.hasAttribute('data-story-frame-open')));
   assert.equal(starts, 1);

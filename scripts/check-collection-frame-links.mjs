@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import {
+  savedPaused,
   COLLECTION_FILE,
   COLLECTION_URL,
   STORIES,
@@ -47,6 +48,7 @@ try {
     assert.ok(state.rendered && state.visible, JSON.stringify(state));
     return state.camera;
   };
+  await savedPaused(page);
   await page.goto(link(0));
   const first = await check(0);
   await page.goto(link(1));

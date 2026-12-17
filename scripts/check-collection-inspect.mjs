@@ -1,5 +1,13 @@
 // Browser checks in the throwaway collection only. No real reviews are loaded or written.
-import { check, COLLECTION_URL, done, launch, readCollection, waitForCollection } from './collection-lib.mjs';
+import {
+  savedPaused,
+  check,
+  COLLECTION_URL,
+  done,
+  launch,
+  readCollection,
+  waitForCollection,
+} from './collection-lib.mjs';
 import { writeCommentCollection } from './comments-lib.mjs';
 
 await writeCommentCollection({
@@ -35,6 +43,7 @@ async function area(from, to, extend = false, cancel = false) {
   await wait();
 }
 try {
+  await savedPaused(page);
   await page.goto(COLLECTION_URL);
   await waitForCollection(page, 3);
   await root.locator('iframe[data-story-frame-open]').nth(2).waitFor();
@@ -127,11 +136,14 @@ try {
       check('Shift on preview toggles membership', (await selected()) === '');
       const paused = await frame.elementHandle();
       const documentBefore = await paused.evaluate((el) => el.contentWindow.performance.timeOrigin);
-      await page.mouse.dblclick(x, y);
+      const toggler = doc.locator('[data-colab-comments-toggle]');
+      await toggler.click();
+      const at = await btn.boundingBox();
+      await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
       const composer = draft.locator('textarea');
       await composer.waitFor({ timeout: 1500 });
       check(
-        'paused double-click focuses a draft on the same document without enabling Live',
+        'opted-in comments focus a draft on the same paused document without enabling Live',
         (await composer.evaluate((el) => el.ownerDocument.activeElement === el)) &&
           (await draft.innerText()).includes('Save draft') &&
           (await paused.evaluate(
@@ -145,8 +157,10 @@ try {
       );
       await draft.getByRole('button', { name: 'Cancel', exact: true }).click();
       await draft.waitFor({ state: 'detached' });
-      check('Cancel leaves the paused frame in inspection', (await root.locator('[data-inspecting]').count()) === 1);
-      await item('b').getByRole('button', { name: 'Live', exact: true }).click();
+      check('Cancel does not leave explicit Comments', (await toggler.getAttribute('aria-pressed')) === 'true');
+      await toggler.click();
+      await title('b').focus();
+      await page.keyboard.press('i');
     } else {
       await title('b').focus();
       await page.keyboard.press('i');

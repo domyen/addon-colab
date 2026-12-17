@@ -80,6 +80,21 @@ export async function writeCollection({ storyIds = STORIES.slice(0, 4), view = '
 }
 
 export const readCollection = () => JSON.parse(readFileSync(COLLECTION_FILE, 'utf8'));
+/** Load a deliberate Pause preference, for cases that specifically exercise frozen owners. */
+export async function savedPaused(
+  page,
+  byCollection = { [COLLECTION_ID]: readCollection().items.map(({ id }) => id) },
+) {
+  await page.addInitScript((scopes) => {
+    if (window !== top) return;
+    for (const [id, items] of Object.entries(scopes)) {
+      const key = 'addon-colab/collection-playback/' + id;
+      if (sessionStorage.getItem(key) === null)
+        sessionStorage.setItem(key, JSON.stringify(items.map((item) => [item, false])));
+    }
+  }, byCollection);
+}
+
 export const itemIds = () => readCollection().items.map((item) => item.id);
 
 /** The collection page's document (inside the manager's preview iframe). */

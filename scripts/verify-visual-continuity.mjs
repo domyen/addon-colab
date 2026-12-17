@@ -104,6 +104,7 @@ try {
     const { prepare, install } = await import('./canvas-fixture.mjs');
     await install(page, await prepare(browser, pressure, budget === '48' && zoom === 0.523), {
       zoom,
+      paused: true,
       large,
       regional: pressure,
       highReturns: budget === 'high-returns',

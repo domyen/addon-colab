@@ -9,7 +9,8 @@ import { viewportGlobalsParam } from '../../viewports';
  * current document). A frozen frame uses `embed=true`, the mode Storybook's review page uses for its
  * thumbnails (no "preparing" screens, play functions do not run), and `freeze=finished`, which
  * finishes and pauses animations and blocks interaction once the story has rendered. A live frame
- * drops both: it is interactive, hot-reloads and runs the story's play function, as in Storybook.
+ * drops freeze: it is interactive and hot-reloads. Explicit Live also runs the story's play
+ * function. Automatic Live keeps embed so simply looking at a frame never runs scripted steps.
  * `viewport` is the value of Storybook's `viewport` global to load the story with (a viewport key, or
  * `390-100pct` for a width); see `src/viewports.ts`. `globals` is the page's other globals, already in
  * Storybook's URL form (`theme:dark;locale:fr`; see `frameGlobalsParam`).
@@ -18,16 +19,15 @@ export function storyFrameUrl(
   storyId: string,
   {
     live = false,
+    suppressPlay = false,
     base,
     viewport,
     globals,
-  }: { live?: boolean; base?: string; viewport?: string; globals?: string } = {},
+  }: { live?: boolean; suppressPlay?: boolean; base?: string; viewport?: string; globals?: string } = {},
 ) {
   const params = new URLSearchParams({ id: storyId, viewMode: 'story' });
-  if (!live) {
-    params.set('embed', 'true');
-    params.set('freeze', 'finished');
-  }
+  if (!live || suppressPlay) params.set('embed', 'true');
+  if (!live) params.set('freeze', 'finished');
   // Storybook's viewport global, as its own URLs set it (`globals=viewport.value:mobile1`), so the
   // story's tooling agrees with the width the frame draws it at.
   const allGlobals = [globals, viewport && viewportGlobalsParam(viewport)].filter(Boolean).join(';');

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
-import { COLLECTION_FILE, SB } from './collection-lib.mjs';
+import { COLLECTION_FILE, savedPaused, SB } from './collection-lib.mjs';
 import { grid, markup } from './canvas-grid.mjs';
 
 export const keys = ['grid-a', 'grid-b', 'grid-c', 'grid-d', 'grid-e'];
@@ -85,7 +85,7 @@ export async function prepare(browser, pressure = false, bounded = false) {
 export async function install(
   page,
   { rows, assets },
-  { zoom, x = 45, highReturns = false, large = false, regional = false, profile = 'match' },
+  { zoom, x = 45, highReturns = false, large = false, regional = false, profile = 'match', paused = false },
 ) {
   const requests = [],
     errors = [];
@@ -104,6 +104,11 @@ export async function install(
     // pressure replay also opens these above their highest available tier.
     { keys, zoom, x, away: highReturns ? zoom : Math.min(zoom, 0.523) },
   );
+  if (paused)
+    await savedPaused(
+      page,
+      Object.fromEntries(keys.map((id, n) => [id, (n ? grid.slice(n * 2, n * 2 + 2) : grid).map((tile) => tile.id)])),
+    );
   if (profile !== 'off') {
     await page.route(
       (u) => u.origin === SB && u.pathname.endsWith('/src/preview.ts'),

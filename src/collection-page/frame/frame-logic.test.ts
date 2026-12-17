@@ -23,6 +23,23 @@ function fakeTimers() {
 }
 
 describe('createLoadQueue', () => {
+  it('settles all moving canvases once before the coalesced boot queue resumes', () => {
+    const timers = fakeTimers();
+    const queue = createLoadQueue({ ...timers });
+    const order: string[] = [];
+    const first = () => order.push('visible canvas');
+    const second = () => order.push('retired canvas');
+    queue.hold(150, first);
+    queue.hold(150, first);
+    queue.hold(150, second);
+    queue.cancelSettled(second);
+    queue.enqueue(() => order.push('mount'));
+    expect(timers.count()).toBe(1);
+    expect(order).toEqual([]);
+    timers.fireAll();
+    expect(order).toEqual(['visible canvas', 'mount']);
+  });
+
   it('lets the next tour stop use the next free slot without skipping a pan hold', () => {
     const timers = fakeTimers();
     const queue = createLoadQueue({ concurrency: 1, ...timers });
@@ -129,6 +146,11 @@ describe('storyFrameUrl', () => {
   });
   it('drops freeze and embed when live, so the story is interactive and its play function runs', () => {
     expect(storyFrameUrl('a--b', { live: true })).toBe('iframe.html?id=a--b&viewMode=story');
+  });
+  it('keeps automatic Live unfrozen without executing the scripted play function', () => {
+    expect(storyFrameUrl('a--b', { live: true, suppressPlay: true })).toBe(
+      'iframe.html?id=a--b&viewMode=story&embed=true',
+    );
   });
   it('resolves against a base', () => {
     expect(storyFrameUrl('a--b', { base: 'http://localhost:6006/sb/iframe.html?id=x' })).toBe(

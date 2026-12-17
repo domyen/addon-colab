@@ -109,7 +109,7 @@ export interface FrameCommentsProps {
   /** Normal thread marks are hidden until Comments is requested. */
   showAnnotations?: boolean;
   mode: boolean;
-  /** A frozen story is selectable until a double click enables its comment surface. */
+  /** An explicitly paused story can select its frame; inspection is chosen explicitly. */
   inspection?: 'select' | 'inspect';
   /** The draft, when it is on this frame. */
   draft: Draft | null;
@@ -879,32 +879,8 @@ export const FrameComments = memo(function FrameComments({
             Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4
           )
             return;
-          // Live controls and text editing keep their normal activation and selection gestures.
-          if (
-            live &&
-            (event.detail !== 2 ||
-              event.shiftKey ||
-              event.defaultPrevented ||
-              (event.target as Element | null)?.closest?.(
-                'a,button,input,select,textarea,label,summary,[contenteditable],[role="button"],[role="textbox"],[role="link"],[tabindex]',
-              ))
-          )
-            return;
-          const inspect = event.detail === 2 && !event.shiftKey;
-          if (!live && inspect) {
-            // This exact paused document already contains the target. Keep its
-            // pixels and focus the draft without a second navigation to Live.
-            const { iframeRect, scale } = measureFrame(iframe, layer);
-            beginRenderedDraft({
-              x: iframeRect.left + event.clientX * scale,
-              y: iframeRect.top + event.clientY * scale,
-            });
-            event.preventDefault();
-            event.stopPropagation();
-            actions.current?.pressPreview?.(itemId, false, true, true);
-            return;
-          }
-          actions.current?.pressPreview?.(itemId, event.shiftKey, inspect);
+          if (live || event.detail !== 1) return;
+          actions.current?.pressPreview?.(itemId, event.shiftKey, false);
         },
         options,
       );
@@ -936,7 +912,7 @@ export const FrameComments = memo(function FrameComments({
         window.parent.addEventListener('keydown', exit, options);
     }
     return () => life.abort();
-  }, [inspection, ready, iframe, parked, still, itemId, actions, live, layer, beginRenderedDraft]);
+  }, [inspection, ready, iframe, parked, still, itemId, actions, live, layer]);
 
   // An image is only enough to choose a position. Start writing there immediately;
   // only the exact, real story document can turn that draft into an element anchor.
@@ -963,14 +939,6 @@ export const FrameComments = memo(function FrameComments({
     },
     [actions, layer, still, renderKey, parked, openId, itemId, storyId, storyName],
   );
-  useLayoutEffect(() => {
-    if (!layer || !inspection) return;
-    const pick = (event: Event) => {
-      if (beginImageDraft((event as CustomEvent<Point>).detail)) event.preventDefault();
-    };
-    layer.addEventListener('colab-image-draft', pick);
-    return () => layer.removeEventListener('colab-image-draft', pick);
-  }, [layer, inspection, beginImageDraft]);
   useLayoutEffect(() => {
     const point = pending.current;
     if (!point) return;
@@ -1178,6 +1146,7 @@ export const FrameComments = memo(function FrameComments({
     return () => cancelAnimationFrame(frame);
   }, [reveal, openId, layer, ready, placed, anchor, iframe, actions]);
 
+  const visiblePins = showAnnotations ? pins : [];
   const threadById = new Map(shown.map((thread) => [thread.id, thread]));
   const highlightLabelInside = hover ? hover.top < 20 : false;
 
@@ -1234,114 +1203,112 @@ export const FrameComments = memo(function FrameComments({
           <HighlightLabel>{hover.label}</HighlightLabel>
         </Highlight>
       )}
-      {showAnnotations &&
-        pins.map((pin) => {
-          const style = pickedStyle(pin) ?? {
-            left: `calc(clamp(10px * var(--colab-unzoom,1), ${pin.left}px - ${pin.below ? 10 : 0}px * var(--colab-unzoom,1), 100% - 10px * var(--colab-unzoom,1)) - 10px)`,
-            top: `calc(clamp(24px * var(--colab-unzoom,1), ${pin.below && pin.rect ? pin.rect.top + pin.rect.height : pin.top}px + ${pin.below ? 24 : 0}px * var(--colab-unzoom,1), 100%) - 24px)`,
-          };
-          if (pin.id === DRAFT_PIN) {
-            if (!draft) return null;
-            return (
-              <React.Fragment key={pin.id}>
-                <Marker
-                  ref={setDraftPin}
-                  type="button"
-                  aria-label={`New thread on ${draft.label}`}
-                  aria-haspopup="dialog"
-                  aria-expanded={composerOpen}
-                  data-colab-draft-pin=""
-                  data-flash={draftFlash ? '' : undefined}
-                  data-author="user"
-                  data-state={pin.state}
-                  style={style}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setComposerOpen((open) => !open);
-                  }}
-                >
-                  <PinShape />
-                </Marker>
-                {composerOpen && draftPin && (
-                  <NonModalPopover
-                    anchor={draftPin}
-                    ariaLabel="New thread"
-                    clip={layer?.closest('[data-colab-collection-scroller]')}
-                    onClose={closeComposer}
-                  >
-                    <ComposerCard data-colab-draft="" data-colab-agent-draft={draft.agent ? '' : undefined}>
-                      <Muted title={draft.label}>{draft.label}</Muted>
-                      <Composer
-                        name="thread"
-                        placeholder="Add a comment…"
-                        submitLabel="Comment"
-                        initial={draft.text}
-                        autoFocus={!draft.agent}
-                        onTextChange={(text) => actions.current?.setDraftText(text)}
-                        onSubmit={submit}
-                        onCancel={() => actions.current?.cancelDraft()}
-                      />
-                    </ComposerCard>
-                  </NonModalPopover>
-                )}
-              </React.Fragment>
-            );
-          }
-          const thread = threadById.get(pin.id);
-          if (!thread) return null;
-          const isOpen = openId === thread.id;
-          const highlight =
-            pin.state === 'attached' && (isOpen || hoveredPin === thread.id || focusedPin === thread.id);
+      {visiblePins.map((pin) => {
+        const style = pickedStyle(pin) ?? {
+          left: `calc(clamp(10px * var(--colab-unzoom,1), ${pin.left}px - ${pin.below ? 10 : 0}px * var(--colab-unzoom,1), 100% - 10px * var(--colab-unzoom,1)) - 10px)`,
+          top: `calc(clamp(24px * var(--colab-unzoom,1), ${pin.below && pin.rect ? pin.rect.top + pin.rect.height : pin.top}px + ${pin.below ? 24 : 0}px * var(--colab-unzoom,1), 100%) - 24px)`,
+        };
+        if (pin.id === DRAFT_PIN) {
+          if (!draft) return null;
           return (
             <React.Fragment key={pin.id}>
-              {highlight && pin.rect && (
-                <Highlight
-                  data-colab-pin-area={thread.id}
-                  style={{
-                    ...pin.rect,
-                    outline: 'calc(1.5px * var(--colab-unzoom,1)) solid #0069e0',
-                    background: 'rgba(0,105,224,.06)',
-                  }}
-                />
-              )}
               <Marker
-                ref={isOpen ? setActivePin : undefined}
-                aria-haspopup="dialog"
-                aria-expanded={isOpen}
+                ref={setDraftPin}
                 type="button"
-                aria-label={pinLabel(thread, storyName, pin.state, pin.matches)}
-                aria-pressed={isOpen}
-                title={
-                  pin.state === 'detached'
-                    ? pin.matches
-                      ? `Its selector matches ${pin.matches} elements: shown on its story`
-                      : 'Its element is gone: shown on its story'
-                    : pin.state === 'hidden'
-                      ? 'Its element is scrolled out of view'
-                      : undefined
-                }
-                data-colab-pin={thread.id}
-                data-author={thread.author}
+                aria-label={`New thread on ${draft.label}`}
+                aria-haspopup="dialog"
+                aria-expanded={composerOpen}
+                data-colab-draft-pin=""
+                data-flash={draftFlash ? '' : undefined}
+                data-author="user"
                 data-state={pin.state}
-                data-matches={pin.matches}
-                data-open={isOpen ? '' : undefined}
-                data-colab-pin-focused={isOpen && focused === thread.id ? '' : undefined}
-                onMouseEnter={() => setHoveredPin(thread.id)}
-                onMouseLeave={() => setHoveredPin(null)}
-                onFocus={() => setFocusedPin(thread.id)}
-                onBlur={() => setFocusedPin(null)}
                 style={style}
                 onClick={(event) => {
                   event.stopPropagation();
-                  actions.current?.openThread(thread.id);
+                  setComposerOpen((open) => !open);
                 }}
               >
                 <PinShape />
-                <Avatar author={thread.author} />
               </Marker>
+              {composerOpen && draftPin && (
+                <NonModalPopover
+                  anchor={draftPin}
+                  ariaLabel="New thread"
+                  clip={layer?.closest('[data-colab-collection-scroller]')}
+                  onClose={closeComposer}
+                >
+                  <ComposerCard data-colab-draft="" data-colab-agent-draft={draft.agent ? '' : undefined}>
+                    <Muted title={draft.label}>{draft.label}</Muted>
+                    <Composer
+                      name="thread"
+                      placeholder="Add a comment…"
+                      submitLabel="Comment"
+                      initial={draft.text}
+                      autoFocus={!draft.agent}
+                      onTextChange={(text) => actions.current?.setDraftText(text)}
+                      onSubmit={submit}
+                      onCancel={() => actions.current?.cancelDraft()}
+                    />
+                  </ComposerCard>
+                </NonModalPopover>
+              )}
             </React.Fragment>
           );
-        })}
+        }
+        const thread = threadById.get(pin.id);
+        if (!thread) return null;
+        const isOpen = openId === thread.id;
+        const highlight = pin.state === 'attached' && (isOpen || hoveredPin === thread.id || focusedPin === thread.id);
+        return (
+          <React.Fragment key={pin.id}>
+            {highlight && pin.rect && (
+              <Highlight
+                data-colab-pin-area={thread.id}
+                style={{
+                  ...pin.rect,
+                  outline: 'calc(1.5px * var(--colab-unzoom,1)) solid #0069e0',
+                  background: 'rgba(0,105,224,.06)',
+                }}
+              />
+            )}
+            <Marker
+              ref={isOpen ? setActivePin : undefined}
+              aria-haspopup="dialog"
+              aria-expanded={isOpen}
+              type="button"
+              aria-label={pinLabel(thread, storyName, pin.state, pin.matches)}
+              aria-pressed={isOpen}
+              title={
+                pin.state === 'detached'
+                  ? pin.matches
+                    ? `Its selector matches ${pin.matches} elements: shown on its story`
+                    : 'Its element is gone: shown on its story'
+                  : pin.state === 'hidden'
+                    ? 'Its element is scrolled out of view'
+                    : undefined
+              }
+              data-colab-pin={thread.id}
+              data-author={thread.author}
+              data-state={pin.state}
+              data-matches={pin.matches}
+              data-open={isOpen ? '' : undefined}
+              data-colab-pin-focused={isOpen && focused === thread.id ? '' : undefined}
+              onMouseEnter={() => setHoveredPin(thread.id)}
+              onMouseLeave={() => setHoveredPin(null)}
+              onFocus={() => setFocusedPin(thread.id)}
+              onBlur={() => setFocusedPin(null)}
+              style={style}
+              onClick={(event) => {
+                event.stopPropagation();
+                actions.current?.openThread(thread.id);
+              }}
+            >
+              <PinShape />
+              <Avatar author={thread.author} />
+            </Marker>
+          </React.Fragment>
+        );
+      })}
     </Layer>
   );
 });

@@ -305,6 +305,10 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
     const root = rootRef.current;
     if (root) return controlScale.attach(root, painted.current);
   }, [controlScale]);
+  // The existing boot hold defines the same moving/settled boundary for passive Live
+  // previews. Keep the marker on the single canvas root, not one React write per frame.
+  const canParkLive = useMemo(() => !!document.querySelector('meta[name="colab-park-live"]'), []);
+  const settlePreviewMotion = useCallback(() => rootRef.current?.removeAttribute('data-colab-camera-moving'), []);
   const paint = useCallback(
     (inGesture = false) => {
       paintFrame.current = null;
@@ -320,11 +324,15 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
       controlScale.move(next);
       paintGrid(next);
       root.dispatchEvent(new Event(CANVAS_MOVED_EVENT, { bubbles: true }));
-      if (!isCollectionParked(collectionId)) storyFrameQueue.hold(MOVE_SETTLE_MS);
+      if (!isCollectionParked(collectionId)) {
+        if (canParkLive && !root.hasAttribute('data-colab-camera-moving'))
+          root.setAttribute('data-colab-camera-moving', '');
+        storyFrameQueue.hold(MOVE_SETTLE_MS, canParkLive ? settlePreviewMotion : undefined);
+      }
       if (inGesture) scheduleSave();
       else flushSave();
     },
-    [collectionId, controlScale, flushSave, paintGrid, scheduleSave],
+    [canParkLive, collectionId, controlScale, flushSave, paintGrid, scheduleSave, settlePreviewMotion],
   );
   const applyView = useCallback(
     (next: Viewport, defer = false) => {
@@ -359,12 +367,14 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
     return () => {
       host?.removeEventListener('colab-before-park', flush);
       window.removeEventListener('pagehide', flush);
+      storyFrameQueue.cancelSettled(settlePreviewMotion);
+      settlePreviewMotion();
       flush();
       if (move.current) cancelAnimationFrame(move.current.frame);
       if (paintFrame.current !== null) cancelAnimationFrame(paintFrame.current);
       paintFrame.current = null;
     };
-  }, [flushSave]);
+  }, [flushSave, settlePreviewMotion]);
 
   const size = useCallback((): Size => {
     const root = rootRef.current;

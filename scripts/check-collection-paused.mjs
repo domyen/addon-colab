@@ -9,6 +9,7 @@
 // - CoLab's own comment mode still starts a thread on the element under the pointer.
 // Run with `pnpm check:browser collection-paused`.
 import {
+  savedPaused,
   check,
   done,
   launch,
@@ -35,6 +36,7 @@ const storyIframe = (itemId) =>
 
 /** Opens the collection in `tab` (a new tab: pan and zoom are kept per tab) once both stories are paused and open. */
 async function open(tab, count = 2) {
+  await savedPaused(tab);
   await tab.goto(COLLECTION_URL);
   await waitForCollection(tab, count);
   for (const id of ['a', 'b'])

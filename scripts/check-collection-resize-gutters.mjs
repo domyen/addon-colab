@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import {
+  savedPaused,
   COLLECTION_FILE,
   COLLECTION_URL,
   launch,
@@ -37,6 +38,7 @@ try {
     (url) => url.origin === SB && url.pathname === '/iframe.html' && url.searchParams.get('id') === STORIES[1],
     (route) => (++starts === 1 ? route.abort('failed') : route.continue()),
   );
+  await savedPaused(page);
   await page.goto(COLLECTION_URL);
   await waitForCollection(page, 4);
   const doc = page.frameLocator('#storybook-preview-iframe');
