@@ -157,7 +157,7 @@ try {
       );
       await draft.getByRole('button', { name: 'Cancel', exact: true }).click();
       await draft.waitFor({ state: 'detached' });
-      check('Cancel does not leave explicit Comments', (await toggler.getAttribute('aria-pressed')) === 'true');
+      check('Cancel keeps Comments on', (await toggler.getAttribute('aria-checked')) === 'true');
       await toggler.click();
       await title('b').focus();
       await page.keyboard.press('i');
