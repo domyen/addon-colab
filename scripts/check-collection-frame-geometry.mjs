@@ -73,9 +73,20 @@ try {
   await b.locator('[data-story-frame-status="ready"]').waitFor({ state: 'attached' });
   await page.waitForTimeout(150);
   const initial = await geometry();
+  const hint = () =>
+    canvas.evaluate((el) => {
+      const storage = el.ownerDocument.defaultView.sessionStorage;
+      const key = Object.keys(storage).find(
+        (key) => key.startsWith('addon-colab/frame-size/') && key.includes('item-0'),
+      );
+      return key ? JSON.parse(storage.getItem(key))?.height : null;
+    });
+  const originalCamera = await canvas.locator('[data-view="canvas"]').evaluate((el) => el.style.transform);
   check(
-    'frozen preview is usable before an unrelated image completes',
-    initial[0][0] === 720 && (await active.evaluate((el) => el.contentDocument.readyState)) === 'interactive',
+    'interactive Auto reserves its first body size before an unrelated image completes',
+    initial[0][0] === 720 &&
+      (await active.evaluate((el) => el.tabIndex === 0 && el.contentDocument.readyState === 'interactive')) &&
+      (await hint()) === 720,
     initial,
   );
   check(
@@ -83,6 +94,24 @@ try {
     initial[1][0] === 380 && initial[1][3] === '0,790',
     initial,
   );
+  // Updating an already interactive document must not overwrite its pristine
+  // restore hint. The actual canvas still follows that document's new height.
+  const resizeBody = async (height) => {
+    await active
+      .contentFrame()
+      .locator('#storybook-root')
+      .evaluate((el, h) => {
+        el.firstElementChild.style.height = h + 'px';
+      }, height);
+    await a.locator(`[data-status][style*="height: ${height}px"]`).waitFor();
+  };
+  await resizeBody(760);
+  check('later Live changes do not save a different restore size', (await hint()) === 720);
+  await resizeBody(720);
+  await page.waitForFunction(() => {
+    const doc = document.querySelector('#storybook-preview-iframe')?.contentDocument;
+    return doc?.querySelector('[data-colab-item="item-1"]')?.getAttribute('data-colab-position') === '0,790';
+  });
   stall = false;
   release();
   busy = true;
@@ -90,7 +119,8 @@ try {
   await held();
   check(
     'reload keeps both boxes and positions through a provisional compact render',
-    JSON.stringify(await geometry()) === JSON.stringify(initial),
+    JSON.stringify(await geometry()) === JSON.stringify(initial) &&
+      (await canvas.locator('[data-view="canvas"]').evaluate((el) => el.style.transform)) === originalCamera,
     await geometry(),
   );
   await finish(720);
@@ -105,7 +135,16 @@ try {
     JSON.stringify(await geometry()) === JSON.stringify(initial),
   );
   await finish(720);
-  await a.locator('[data-story-frame-live-toggle]').evaluate((button) => button.click());
+  // The remaining case is specifically manual Pause → Live. Pause the
+  // now-default Auto document, then hold the new Live boot independently.
+  const toggle = a.locator('[data-story-frame-live-toggle]');
+  busy = false;
+  await toggle.evaluate((button) => button.click());
+  await a
+    .locator('[data-story-frame-status="ready"]:not([data-story-frame-live]) iframe[data-story-frame-iframe]')
+    .waitFor();
+  busy = true;
+  await toggle.evaluate((button) => button.click());
   await held();
   check(
     'a pending Live frame preserves the last measured height',

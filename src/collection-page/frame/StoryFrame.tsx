@@ -81,7 +81,7 @@ interface StoryFrameProps {
   /** The story's title and name; looked up in the preview's story index when not given. */
   story?: { title: string; name: string };
   /** The story's rendered height, whenever it is measured. */
-  onMeasure?: (height: number) => void;
+  onMeasure?: (height: number, restorable: boolean) => void;
   /**
    * Draws the story smaller (or larger) than its `width`: the story is laid out at `width` and the
    * body is scaled, as for a thumbnail. Messages and the header are not scaled. Defaults to 1.
@@ -227,6 +227,7 @@ export function StoryFrame({
     },
     [live, iframeElement, load, key, src, size],
   );
+  const [measuredAutoDocuments] = useState(() => new WeakSet<Document>());
   const onMeasureRef = useRef(onMeasure);
   onMeasureRef.current = onMeasure;
 
@@ -512,7 +513,12 @@ export function StoryFrame({
         },
         (next) => {
           setMeasurement({ size, height: next });
-          onMeasureRef.current?.(next);
+          // The first stable Auto size is measured before the frame admits input.
+          // It restores row boxes on reload like a frozen measurement, without
+          // saving later geometry produced by interaction with a Live document.
+          const firstAutoMeasure = autoLive && !measuredAutoDocuments.has(previewDoc);
+          if (firstAutoMeasure) measuredAutoDocuments.add(previewDoc);
+          onMeasureRef.current?.(next, !live || firstAutoMeasure);
           publish({ kind: 'ready' });
         },
       );
@@ -584,7 +590,7 @@ export function StoryFrame({
       closePaused?.();
       iframe.removeEventListener('load', attach);
     };
-  }, [mounted, iframeElement, key, fixedHeight, live, src, storyId, width, size]);
+  }, [mounted, iframeElement, key, fixedHeight, live, autoLive, src, storyId, width, size, measuredAutoDocuments]);
 
   const retry = useCallback(() => setBoot((value) => value + 1), []);
 

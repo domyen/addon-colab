@@ -735,9 +735,9 @@ const CollectionItem = memo(function CollectionItem({
         width={previewWidth ?? width}
         height={previewHeight ?? item.height}
         estimatedHeight={frame.estimatedHeight}
-        onMeasure={(height) => {
+        onMeasure={(height, restorable) => {
           setNatural(height);
-          if (!parked && live === false && frame.hintKey && previewWidth === null && temporaryWidth === undefined)
+          if (!parked && restorable && frame.hintKey && previewWidth === null && temporaryWidth === undefined)
             rememberFrameSize(frame.hintKey, width, height);
         }}
         viewport={frame.global}
