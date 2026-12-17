@@ -278,6 +278,7 @@ export function StoryFrame({
   }, [readyForTour, key]);
   const keep = readyForTour && retainedTour?.key === key && !retainedTour.signal.aborted;
   const frozenSrc = live ? storyFrameUrl(storyId, { base: document.baseURI, viewport, globals }) : src;
+  const pinnedLive = live && !autoLive;
   const photo = usePhoto(
     rootRef,
     // Keep an existing frozen layer strictly as a noninteractive cover
@@ -285,7 +286,10 @@ export function StoryFrame({
     frozenSrc,
     width,
     height ?? measured,
-    live || !!selected || requireReal || !!inspecting || touring,
+    // Auto loads the real story passively but still lets a cold signed
+    // cover decode while it queues or boots. Only explicit work wakes
+    // the atlas, which can bypass a missing still.
+    pinnedLive || !!selected || requireReal || !!inspecting || touring,
     !protectedOnly && !slot && !hold && !fit && !boot && !(live && load.key === key && load.status.kind === 'ready'),
     visible,
   );
@@ -294,7 +298,6 @@ export function StoryFrame({
   // The iframe's own focus is in a different document. A plain pointer click can focus its
   // owner without a React focus event, but focus is still observable when an eviction is proposed.
   const inUse = keyboardFocus || (!!iframeElement && iframeElement === iframeElement.ownerDocument.activeElement);
-  const pinnedLive = live && !autoLive;
   const focused = inUse || selected || inspecting || activeComment || pinnedLive || (touring && !prefetch);
   const started = load.key === key && load.status.kind !== 'idle' && load.status.kind !== 'queued';
   // Use hysteresis for already mounted documents, never for issuing new work.
@@ -334,7 +337,7 @@ export function StoryFrame({
       ? !live && slot.itemId === itemId && slot.storyId === storyId
       : (eligible &&
           (!parkOverview || incoming || readyForTour || pinnedLive || inUse || activeComment) &&
-          (!photo || photo.wake || (visible && readyForTour && (!target || preparing)))) ||
+          (autoLive || !photo || photo.wake || (visible && readyForTour && (!target || preparing)))) ||
         touring ||
         keep ||
         retainedPause;
