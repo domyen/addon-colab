@@ -6,6 +6,7 @@ export const cases = [
   ['KEY-02-GUTTER', 'resize-gutters'],
   ['PAN-03_KEY-02-EDGE', 'gestures'],
   ['PAN-03', 'live-zoom'],
+  ['PAN-03-STYLE', 'control-scale'],
   ['PIX-04', 'frame-scrollbars'],
   ['PIN-01', 'comment-handoff'],
   ['PIN-02-POINT', 'pin-still'],

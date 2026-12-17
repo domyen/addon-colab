@@ -100,6 +100,7 @@ import {
   type OpenFromCollection,
 } from '../../frame-selection';
 import { type CanvasHandle, CanvasSurface } from '../canvas/CanvasSurface';
+import { ControlScaleContext } from '../canvas/control-scale';
 import { CanvasBackgroundMenu } from '../canvas/CanvasBackgroundMenu';
 import { CanvasZoomControls } from '../canvas/CanvasZoomControls';
 import { useCanvasBackground } from '../canvas/canvas-background';
@@ -611,16 +612,41 @@ const CollectionItem = memo(function CollectionItem({
   const [previewHeight, setPreviewHeight] = useState<number | null>(null);
   const [natural, setNatural] = useState<number | undefined>(undefined);
   const height = storyBodyHeight(item.height, natural ?? frame.estimatedHeight);
+  const controlScale = React.useContext(ControlScaleContext);
+  const protectScale =
+    live ||
+    selected ||
+    moving ||
+    inspecting ||
+    !!draft ||
+    !!openThread ||
+    previewWidth !== null ||
+    previewHeight !== null;
+  const scaleState = useRef({ position, protectScale });
+  const measured = useRef<Size>();
+  useLayoutEffect(() => {
+    scaleState.current = { position, protectScale };
+    if (ref.current && measured.current)
+      controlScale?.set(ref.current, { ...position, ...measured.current }, protectScale);
+  }, [controlScale, position, protectScale]);
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    const report = () =>
-      actions.current?.measure(frame.sizeKey, { width: element.offsetWidth, height: element.offsetHeight });
+    const report = () => {
+      const size = { width: element.offsetWidth, height: element.offsetHeight };
+      measured.current = size;
+      const { position, protectScale } = scaleState.current;
+      controlScale?.set(element, { ...position, ...size }, protectScale);
+      actions.current?.measure(frame.sizeKey, size);
+    };
     report();
     const observer = new ResizeObserver(report);
     observer.observe(element);
-    return () => observer.disconnect();
-  }, [frame.sizeKey, actions]);
+    return () => {
+      observer.disconnect();
+      controlScale?.remove(element);
+    };
+  }, [frame.sizeKey, actions, controlScale]);
   const belowTab = right === 0 ? RESIZE_TAB : 0;
   const cornerTab = belowTab + (below === 0 ? RESIZE_TAB : 0);
   return (

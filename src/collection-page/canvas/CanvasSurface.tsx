@@ -41,6 +41,7 @@ import { canvasInputs } from './frame-input';
 import { isTyping } from '../comments/use-threads';
 import { storyFrameQueue } from '../frame/load-queue';
 import { isCollectionParked, useParked } from '../parked';
+import { ControlScaleContext, createCanvasControlScale } from './control-scale';
 import { type CanvasBackground, DEFAULT_CANVAS_BACKGROUND, canvasColors, canvasScheme } from './canvas-background';
 import {
   type Point,
@@ -166,6 +167,9 @@ const Root = styled.div(({ theme }) => ({
   // Never propagate the per-frame inverse zoom into story headers or fixed controls.
   // They don't counter-scale. Pins, resize handles and overlays still inherit it.
   [`& [data-story-frame] > header, & ${CONTROLS}`]: { '--colab-unzoom': '1' },
+  // Don't propagate inverse zoom through every retained frame. The camera
+  // sets it locally on near and protected owners before the same paint.
+  '&[data-colab-scoped-inverse] [data-colab-item]': { '--colab-unzoom': '1' },
   [`& ${CONTROLS}[data-colab-covered]`]: { opacity: 0, pointerEvents: 'none' },
 }));
 
@@ -237,6 +241,7 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
   const contentTheme = useMemo(() => (scheme && scheme !== theme.base ? resolveTheme(scheme) : theme), [scheme, theme]);
   const rootRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
+  const [controlScale] = useState(createCanvasControlScale);
   const [stored] = useState(() => readStoredViewport(collectionId));
   const initial = stored ?? START_VIEWPORT;
   const viewRef = useRef<Viewport>(initial);
@@ -296,6 +301,10 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
   useLayoutEffect(() => paintGrid(viewRef.current), [background.dots, paintGrid]);
 
   const painted = useRef(initial);
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (root) return controlScale.attach(root, painted.current);
+  }, [controlScale]);
   const paint = useCallback(
     (inGesture = false) => {
       paintFrame.current = null;
@@ -308,13 +317,14 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
         setLevel(next.zoom);
       }
       painted.current = next;
+      controlScale.move(next);
       paintGrid(next);
       root.dispatchEvent(new Event(CANVAS_MOVED_EVENT, { bubbles: true }));
       if (!isCollectionParked(collectionId)) storyFrameQueue.hold(MOVE_SETTLE_MS);
       if (inGesture) scheduleSave();
       else flushSave();
     },
-    [collectionId, flushSave, paintGrid, scheduleSave],
+    [collectionId, controlScale, flushSave, paintGrid, scheduleSave],
   );
   const applyView = useCallback(
     (next: Viewport, defer = false) => {
@@ -945,7 +955,7 @@ export const CanvasSurface = forwardRef<CanvasHandle, CanvasSurfaceProps>(functi
     >
       <ThemeProvider theme={contentTheme}>
         <Surface ref={surfaceRef} data-view="canvas" style={{ transform: transformOf(initial) }}>
-          {children}
+          <ControlScaleContext.Provider value={controlScale}>{children}</ControlScaleContext.Provider>
         </Surface>
         {controls?.(level)}
       </ThemeProvider>
