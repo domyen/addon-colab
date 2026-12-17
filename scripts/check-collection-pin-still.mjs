@@ -155,8 +155,12 @@ try {
       assert.equal(await child.evaluate((e) => e.contentDocument.querySelector('#chart').dataset.activated), undefined);
       assert.deepEqual(readCollection().threads, [saved]);
       await page.reload();
+      const toggle = f.locator('[data-colab-comments-toggle]');
+      await toggle.waitFor();
+      assert.equal(await pin.count(), 0, 'an existing pin stays hidden when a collection opens');
+      await toggle.click();
       await child.waitFor();
-      await marker(pin, 'reload');
+      await marker(pin, 'reload with Comments enabled');
       assert.deepEqual(readCollection().threads, [saved]);
     } finally {
       hold.resolve();

@@ -2,7 +2,7 @@ import { recordPage } from './canvas-evidence.mjs';
 // Run pnpm check:browser collection-pin-point. Only the runner's disposable collection is written.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { COLLECTION_URL, launch, readCollection, waitForCollection } from './collection-lib.mjs';
+import { COLLECTION_URL, launch, readCollection, savedPaused, waitForCollection } from './collection-lib.mjs';
 import { writeCommentCollection } from './comments-lib.mjs';
 
 const storyId = 'checks-pin-point--image';
@@ -42,6 +42,7 @@ try {
         await f.locator('[data-colab-comment-surface]').waitFor();
         await page.waitForTimeout(300);
       };
+      await savedPaused(page);
       await page.goto(COLLECTION_URL);
       await start();
       const rect = await layer.boundingBox();

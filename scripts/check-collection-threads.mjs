@@ -618,12 +618,15 @@ try {
     check('the next Escape hides the sidebar and leaves comment mode', await commenting(false));
   }
 
-  // ---- A pin with the sidebar hidden, the toggle, the close button --------------------------------------
+  // ---- Pins hide with the sidebar and become usable again when explicitly requested ----------------------
   {
-    const [pin] = await pins(page, LONG.id);
-    await page.mouse.click((pin.left + pin.right) / 2, (pin.top + pin.bottom) / 2);
+    const savedPin = preview.locator(`[data-colab-pin="${LONG.id}"]`);
+    check('a pin is absent while Comments is off', (await savedPin.count()) === 0);
+    await toggle.click();
+    await waitForCommenting(true);
+    await savedPin.click();
     await waitForOpen(page, LONG.id);
-    check('a pin with the sidebar hidden opens its thread there, and turns commenting on', await commenting(true));
+    check('the same pin reopens its thread after opting back in', await commenting(true));
   }
   await toggle.click();
   await waitForCommenting(false);
@@ -639,7 +642,10 @@ try {
   await page.reload();
   await waitForCollection(page, ITEMS.length);
   await page.waitForTimeout(500);
-  check('a reload starts with both off', await commenting(false));
+  check(
+    'a reload starts with sidebar, mode and pins off',
+    (await commenting(false)) && (await preview.locator('[data-colab-pin]').count()) === 0,
+  );
 
   check('no page errors', errors.length === 0, errors.list?.() ?? errors);
 } finally {

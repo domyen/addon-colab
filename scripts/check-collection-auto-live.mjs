@@ -47,7 +47,7 @@ try {
   assert.equal(await item('far').locator('iframe').count(), 0, 'nothing loads on the far-offscreen frame');
   const commentSwitch = p.locator('[data-colab-comments-toggle]');
   const pin = p.locator('[data-colab-pin="previous-pin"]');
-  assert.equal(await commentSwitch.getAttribute('aria-pressed'), 'false');
+  assert.equal(await commentSwitch.getAttribute('aria-checked'), 'false');
   assert.equal(await pin.count(), 0, 'normal use does not paint or expose saved pins in the tab order');
   assert.equal(await p.locator('[data-colab-comment-surface]').count(), 0);
   const f = frame('left');
@@ -127,7 +127,7 @@ try {
   // Comments own pointer/keyboard on the same live document, then yield it back.
   await commentSwitch.click();
   await pin.waitFor();
-  assert.equal(await commentSwitch.getAttribute('aria-pressed'), 'true');
+  assert.equal(await commentSwitch.getAttribute('aria-checked'), 'true');
   assert.equal(await f.evaluate((el) => el.inert && el.tabIndex < 0), true);
   assert.equal(await sameDocument(), true);
   const point = await button.boundingBox();
@@ -171,7 +171,9 @@ try {
   assert.equal(await rightButton.innerText(), 'Count: 0', 'the neighbor defaults to un-scripted Auto');
   await item('left').getByRole('button', { name: 'Live', exact: true }).click();
   await child.getByRole('button', { name: 'Count: 1', exact: true }).waitFor();
+  await f.locator('xpath=self::*[@tabindex="0" and not(@inert)]').waitFor();
   await button.click();
+  await child.getByRole('button', { name: 'Count: 2', exact: true }).waitFor({ timeout: 3000 });
   assert.equal(await button.innerText(), 'Count: 2', 'manually requested Live keeps authored play and then real input');
   assert.equal(errors.length, 0, JSON.stringify(errors));
   console.log(

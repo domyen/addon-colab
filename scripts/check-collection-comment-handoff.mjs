@@ -1,6 +1,6 @@
-// Double-click a real paused paragraph without replacing its pixels or making the story Live.
+// Pick a real paused paragraph in explicit Comments mode without replacing its pixels or making the story Live.
 import assert from 'node:assert/strict';
-import { COLLECTION_URL, launch, SB, waitForCollection } from './collection-lib.mjs';
+import { COLLECTION_URL, launch, savedPaused, SB, waitForCollection } from './collection-lib.mjs';
 import { storyElement, writeCommentCollection } from './comments-lib.mjs';
 
 const storyId = 'checks-comment-targets--inner-scroll';
@@ -29,6 +29,7 @@ for (const width of [375, 768]) {
         await route.continue();
       },
     );
+    await savedPaused(page);
     await page.goto(COLLECTION_URL);
     await waitForCollection(page, 1);
     const item = page.frameLocator('#storybook-preview-iframe').locator('[data-colab-item="' + id + '"]');
@@ -47,7 +48,8 @@ for (const width of [375, 768]) {
     };
     const before = await page.screenshot({ clip });
     const click = { x: target.element.left + 34, y: target.element.y };
-    await page.mouse.dblclick(click.x, click.y);
+    await page.frameLocator('#storybook-preview-iframe').locator('[data-colab-comments-toggle]').click();
+    await page.mouse.click(click.x, click.y);
     for (let i = 0; i < 3; i++) {
       await page.waitForTimeout(90);
       const visible = await page.screenshot({ clip });

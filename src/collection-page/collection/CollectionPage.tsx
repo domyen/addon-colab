@@ -27,7 +27,7 @@
  * stories" in any frame's menu), else `STORY_WIDTH`. A frame loads with the matching viewport global
  * in its URL, so only frames whose viewport changes reload.
  *
- * Pins are shown by default. Double-click a paused preview to comment, or press I on its title for Live inspection.
+ * Pins are hidden until Comments is on, or until an explicit story inspection (I on its title).
  * On, the thread sidebar on the right (`ThreadSidebar`) is shown and a press on any story starts a
  * thread on the element under the pointer, or on the story as a whole; off, both go (the sidebar's
  * close button does the same). Each frame shows its open threads as pins and their count in its

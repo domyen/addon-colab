@@ -2,7 +2,7 @@
 import { recordPage } from './canvas-evidence.mjs';
 import { chromium } from 'playwright-core';
 import { check, CHROME, done } from './check-lib.mjs';
-import { COLLECTION_URL, waitForCollection } from './collection-lib.mjs';
+import { COLLECTION_URL, savedPaused, waitForCollection } from './collection-lib.mjs';
 import { writeCommentCollection } from './comments-lib.mjs';
 
 const browser = await chromium.launch({
@@ -72,6 +72,7 @@ try {
         ),
       zoom,
     );
+    await savedPaused(page);
     await page.goto(COLLECTION_URL);
     await waitForCollection(page, 3);
     const preview = page.frameLocator('#storybook-preview-iframe');

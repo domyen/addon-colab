@@ -205,7 +205,8 @@ try {
     initial,
   );
 
-  await preview.locator('[data-colab-item="item-0"]').getByRole('button', { name: 'Live', exact: true }).click();
+  const originalFrame = preview.locator('[data-colab-item="item-0"] [data-colab-auto-live] iframe[tabindex="0"]');
+  await originalFrame.waitFor();
   const inner = preview.frameLocator('[data-colab-item="item-0"] iframe[data-story-frame-iframe]');
   const live = inner.locator('button.go');
   await live.waitFor();
