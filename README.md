@@ -245,6 +245,8 @@ Click a thread, or a pin on the page, to open the conversation: every message wi
 
 ### Keyboard shortcuts
 
+Press <kbd>⌥</kbd>/<kbd>Alt</kbd>+<kbd>.</kbd> to hide Storybook's toolbar, sidebar, and addon panel. Press it again to restore their prior visibility and sizes. This also works on a collection page, without hiding the collection's own controls.
+
 On a collection page:
 
 | Keys                                                                                     | Where                                                        | What                                                                 |

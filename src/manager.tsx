@@ -15,6 +15,7 @@ import { BackToCollectionTool } from './manager/BackToCollectionTool';
 import { CollectionDialogHost, CollectionTool } from './manager/CollectionTool';
 import { registerAddStories } from './manager/add-stories';
 import { trackBrokenCollections } from './manager/broken-status';
+import { isStorybookChromeHidden, StorybookChromeShortcut } from './manager/chrome';
 import { holdStorybookZoomOnCollections, installCollectionLayout } from './manager/layout';
 import { installFrameSelection } from './manager/frame-selection';
 import { leaveCollection, leaveRemovedCollection } from './manager/navigation';
@@ -23,15 +24,16 @@ import { installCollectionIcons } from './manager/sidebar-icon';
 import { installManagerTheme } from './manager/theme';
 
 const COLLECTION_TOOL_ID = `${ADDON_ID}/collections`;
-const COLLECTION_DIALOGS_ID = `${ADDON_ID}/collection-dialogs`;
+const COLLECTION_PREVIEW_ID = `${ADDON_ID}/collection-dialogs`;
 const BACK_TO_COLLECTION_ID = `${ADDON_ID}/back-to-collection`;
 
-/** Wraps the preview so the collection page's menu can open the manager's dialogs with no toolbar shown. */
-function WithCollectionDialogs({ children }: { children?: React.ReactNode }) {
+/** Installs the manager shortcut and lets the collection menu open its dialogs without native chrome. */
+function WithCollectionManager({ children }: { children?: React.ReactNode }) {
   return (
     <>
       {children}
-      <CollectionDialogHost />
+      <StorybookChromeShortcut />
+      {hasCollectionServer && <CollectionDialogHost />}
     </>
   );
 }
@@ -44,7 +46,7 @@ function WithCollectionDialogs({ children }: { children?: React.ReactNode }) {
 const hasCollectionServer = (globalThis as { CONFIG_TYPE?: string }).CONFIG_TYPE !== 'PRODUCTION';
 
 // No addon panel and no Storybook toolbar on collection pages: the collection page has its own toolbar.
-installCollectionLayout(addons);
+installCollectionLayout(addons, isStorybookChromeHidden);
 // Collection icons on the "Collections" row and each collection row in the sidebar.
 installCollectionIcons();
 
@@ -75,6 +77,12 @@ addons.register(ADDON_ID, (api) => {
     render: () => <BackToCollectionTool selection={selection} />,
   });
 
+  // Keep the chrome shortcut available in static previews; only the collection dialogs need a server.
+  addons.add(COLLECTION_PREVIEW_ID, {
+    type: types.PREVIEW,
+    render: WithCollectionManager,
+  });
+
   if (!hasCollectionServer) return;
 
   // Collections toolbar menu: new, rename, delete, and the list of collections.
@@ -83,12 +91,6 @@ addons.register(ADDON_ID, (api) => {
     title: 'Collections',
     match: ({ viewMode }) => viewMode === 'story' || viewMode === 'docs',
     render: () => <CollectionTool />,
-  });
-
-  // The collection page's own menu (switch, new, rename, delete, add stories) opens these dialogs.
-  addons.add(COLLECTION_DIALOGS_ID, {
-    type: types.PREVIEW,
-    render: WithCollectionDialogs,
   });
 
   // A collection deleted elsewhere (another tab, an MCP agent, a hand edit) while it is open: leave its

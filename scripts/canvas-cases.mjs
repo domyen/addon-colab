@@ -57,3 +57,4 @@ cases.push(
     args: ['fixed', '990', '0.94', 'dark', '--generated', 'high-returns'],
   },
 );
+cases.push({ id: 'KEY-03-CHROME', name: 'check-collection-manager-chrome.mjs' });
